@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   BellRing,
+  Bike,
   Building2,
   Calendar,
   Check,
@@ -48,7 +49,7 @@ import partnerHeroTable from '../assets/images/partner_hero_table_1798124562851.
 import partnerOnboardingThumb from '../assets/images/partner_onboarding_thumb_1798124563522.jpg';
 import { formatDateKey, IMAGES } from '../lib/seed';
 import { playOrderChime, unlockAudio } from '../lib/sound';
-import { useZhingat } from '../lib/store';
+import { calculatePrepTimeMins, useZhingat } from '../lib/store';
 import type { MenuAddon, MenuItem, Order, OrderItem, OrderStatus } from '../types/zhingat';
 import { FoodImage } from './FoodImage';
 import { VegMark } from './VegMark';
@@ -71,14 +72,19 @@ const CUISINE_OPTIONS = [
   'Fast Food',
 ];
 
+// Kitchen gets ONLY 2 buttons: Accept Order -> Order Ready (delivery/rider handled in Master Admin)
 const NEXT_PARTNER_ACTION: Partial<Record<OrderStatus, { label: string; next: OrderStatus }>> = {
   placed: { label: 'Accept Order', next: 'confirmed' },
-  confirmed: { label: 'Start Preparing', next: 'preparing' },
-  preparing: { label: 'Mark Ready', next: 'ready' },
-  ready: { label: 'Hand to Rider', next: 'picked_up' },
-  picked_up: { label: 'Out for Delivery', next: 'out_for_delivery' },
-  out_for_delivery: { label: 'Mark Delivered', next: 'delivered' },
+  confirmed: { label: 'Order Ready', next: 'ready' },
+  preparing: { label: 'Order Ready', next: 'ready' },
 };
+
+function formatCountdown(remainingMs: number): string {
+  const absSec = Math.max(0, Math.floor(Math.abs(remainingMs) / 1000));
+  const m = Math.floor(absSec / 60);
+  const s = absSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -111,6 +117,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     renameMenuCategory,
     deleteMenuCategory,
     updateOrderStatus,
+    triggerPrepDelayAlert,
     replyToReview,
     updateComplaintStatus,
     markRoleNotificationsRead,
@@ -165,6 +172,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
   const [rejectOrderTarget, setRejectOrderTarget] = useState<Order | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Reporting Tab State
   const [reportSubTab, setReportSubTab] = useState<'daily' | 'business'>('daily');
@@ -364,6 +372,32 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     }, 3200);
     return () => window.clearInterval(intervalId);
   }, [incomingPlacedOrders, partnerRestaurant, soundEnabled]);
+
+  // Live 1-second timer tick for active accepted orders + auto delay notification
+  useEffect(() => {
+    if (!partnerRestaurant) return;
+    const hasActiveTimer = restOrders.some(
+      (o) => (o.status === 'confirmed' || o.status === 'preparing') && o.prepDeadlineAt
+    );
+    if (!hasActiveTimer) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [partnerRestaurant, restOrders]);
+
+  useEffect(() => {
+    if (!partnerRestaurant) return;
+    restOrders.forEach((o) => {
+      if (
+        (o.status === 'confirmed' || o.status === 'preparing') &&
+        o.prepDeadlineAt &&
+        !o.delayAlertSent &&
+        nowMs >= new Date(o.prepDeadlineAt).getTime()
+      ) {
+        triggerPrepDelayAlert(o.id);
+        if (soundEnabled) playOrderChime();
+      }
+    });
+  }, [nowMs, partnerRestaurant, restOrders, soundEnabled, triggerPrepDelayAlert]);
 
   const filteredPayouts = useMemo(() => {
     if (!partnerRestaurant) return [];
@@ -1413,20 +1447,40 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                   {restOrders.map((ord) => {
                     const nextAction = NEXT_PARTNER_ACTION[ord.status];
                     const isNew = ord.status === 'placed';
+                    const isKitchenActive = ord.status === 'confirmed' || ord.status === 'preparing';
+                    const prepMins = ord.prepTimeMins || calculatePrepTimeMins(ord.items, ord.subtotal);
+                    const deadlineMs = ord.prepDeadlineAt ? new Date(ord.prepDeadlineAt).getTime() : null;
+                    const remainingMs = deadlineMs !== null ? deadlineMs - nowMs : null;
+                    const isDelayed = isKitchenActive && remainingMs !== null && remainingMs <= 0;
+                    const totalPrepMs = prepMins * 60 * 1000;
+                    const elapsedPct =
+                      remainingMs !== null
+                        ? Math.min(100, Math.max(0, ((totalPrepMs - remainingMs) / totalPrepMs) * 100))
+                        : 0;
                     return (
                       <div
                         key={ord.id}
                         className={`overflow-hidden rounded-2xl border bg-white ${
-                          isNew ? 'border-2 border-[#D92B3A] shadow-md' : 'border-[#E6E2DC]'
+                          isNew || isDelayed ? 'border-2 border-[#D92B3A] shadow-md' : 'border-[#E6E2DC]'
                         }`}
                       >
                         {isNew && (
                           <div className="flex items-center justify-between bg-[#D92B3A] px-5 py-2 text-xs font-bold text-white">
                             <span className="inline-flex items-center gap-1.5">
                               <BellRing className="h-3.5 w-3.5 animate-pulse" />
-                              NEW ORDER — ACTION REQUIRED
+                              NEW ORDER — PREP TIME {prepMins} MIN
                             </span>
                             <span className="font-mono">{ord.orderNumber}</span>
+                          </div>
+                        )}
+
+                        {isDelayed && (
+                          <div className="flex items-center justify-between bg-[#B91C1C] px-5 py-2 text-xs font-bold text-white">
+                            <span className="inline-flex items-center gap-1.5">
+                              <AlertTriangle className="h-3.5 w-3.5 animate-pulse" />
+                              DELIVERY DELAYED — MARK ORDER READY NOW
+                            </span>
+                            <span className="font-mono">+{formatCountdown(remainingMs || 0)}</span>
                           </div>
                         )}
 
@@ -1450,16 +1504,81 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                             </div>
                             <span
                               className={`text-xs font-semibold capitalize ${
-                                ord.status === 'delivered'
+                                ord.status === 'delivered' || ord.status === 'ready'
                                   ? 'text-[#15803D]'
                                   : ord.status === 'cancelled'
                                   ? 'text-[#6B655E]'
                                   : 'text-[#D92B3A]'
                               }`}
                             >
-                              {ord.status.replace(/_/g, ' ')}
+                              {ord.status === 'ready'
+                                ? 'Order Ready'
+                                : ord.status.replace(/_/g, ' ')}
                             </span>
                           </div>
+
+                          {/* Live Preparation Countdown Timer */}
+                          {isKitchenActive && remainingMs !== null && !isDelayed && (
+                            <div className="mt-3 rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[#141210]">
+                                  <Clock className={`h-3.5 w-3.5 ${remainingMs < 180000 ? 'text-[#D92B3A]' : 'text-[#15803D]'}`} />
+                                  Preparation timer ({prepMins} min)
+                                </span>
+                                <span
+                                  className={`font-mono text-sm font-bold tabular-nums ${
+                                    remainingMs < 180000
+                                      ? 'text-[#D92B3A]'
+                                      : remainingMs < 300000
+                                      ? 'text-[#B45309]'
+                                      : 'text-[#15803D]'
+                                  }`}
+                                >
+                                  {formatCountdown(remainingMs)} left
+                                </span>
+                              </div>
+                              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E6E2DC]">
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    remainingMs < 180000
+                                      ? 'bg-[#D92B3A]'
+                                      : remainingMs < 300000
+                                      ? 'bg-[#F59E0B]'
+                                      : 'bg-[#15803D]'
+                                  }`}
+                                  style={{ width: `${elapsedPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Rider Status Strip (Assigned by Master Admin / Rapido) */}
+                          {ord.status !== 'cancelled' && ord.status !== 'delivered' && (
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F8F7F4] px-3 py-2 text-xs">
+                              {ord.rider ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1.5 text-[#141210]">
+                                    <Bike className="h-3.5 w-3.5 text-[#15803D]" />
+                                    <span>
+                                      <strong>{ord.rider.name}</strong> · {ord.rider.vehicle}
+                                    </span>
+                                  </span>
+                                  <a
+                                    href={`tel:${ord.rider.phone.replace(/\s+/g, '')}`}
+                                    className="inline-flex items-center gap-1 font-mono font-semibold text-[#D92B3A] hover:underline"
+                                  >
+                                    <Phone className="h-3 w-3" />
+                                    {ord.rider.phone}
+                                  </a>
+                                </>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[#B45309]">
+                                  <Bike className="h-3.5 w-3.5" />
+                                  Assigning rider soon
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-[#F8F7F4] px-3 py-2 text-[11px] text-[#6B655E]">
                             <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D92B3A]" />
@@ -1512,7 +1631,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                               Bill <strong className="font-mono">₹{ord.totalAmount}</strong> · Net{' '}
                               <strong className="font-mono text-[#15803D]">₹{ord.restaurantPayout}</strong>
                             </span>
-                            <div className="flex gap-2">
+                            <div className="flex items-center gap-2">
                               {isNew && (
                                 <button
                                   type="button"
@@ -1523,20 +1642,28 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                                   Reject
                                 </button>
                               )}
-                              {nextAction && (
+                              {nextAction ? (
                                 <button
                                   type="button"
                                   onClick={() => updateOrderStatus(ord.id, nextAction.next)}
                                   className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white cursor-pointer ${
                                     isNew
                                       ? 'bg-[#15803D] hover:bg-[#166534]'
-                                      : 'bg-[#D92B3A] hover:bg-[#B91E2C]'
+                                      : 'bg-[#15803D] hover:bg-[#166534]'
                                   }`}
                                 >
-                                  {isNew && <CheckCircle2 className="h-3.5 w-3.5" />}
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
                                   {nextAction.label}
                                 </button>
-                              )}
+                              ) : ord.status === 'ready' ? (
+                                <span className="text-xs font-semibold text-[#15803D]">
+                                  Ready for pickup
+                                </span>
+                              ) : ord.status === 'picked_up' || ord.status === 'out_for_delivery' ? (
+                                <span className="text-xs font-semibold text-[#2563EB]">
+                                  With rider
+                                </span>
+                              ) : null}
                             </div>
                           </div>
                         </div>
@@ -2761,9 +2888,13 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                 </div>
               )}
 
-              <div className="flex items-center justify-between rounded-xl bg-[#F0FDF4] px-4 py-3 text-sm tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F0FDF4] px-4 py-3 text-sm tabular-nums">
                 <span className="text-[#166534]">
                   Total Bill: <strong className="font-mono">₹{activeAlertOrder.totalAmount}</strong>
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#B45309]">
+                  <Clock className="h-3.5 w-3.5" />
+                  Prep Time: {activeAlertOrder.prepTimeMins || calculatePrepTimeMins(activeAlertOrder.items, activeAlertOrder.subtotal)} min
                 </span>
                 <span className="font-bold text-[#15803D]">
                   Your Payout: <span className="font-mono">₹{activeAlertOrder.restaurantPayout}</span>

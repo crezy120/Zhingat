@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  Bike,
   Building2,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Database,
   Eye,
@@ -41,6 +43,8 @@ import type {
   MenuAddon,
   MenuItem,
   OfferBanner,
+  Order,
+  OrderStatus,
   Restaurant,
   StoreConfig,
 } from '../types/zhingat';
@@ -117,6 +121,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     updateMenuItem,
     deleteMenuItem,
     toggleMenuItemAvailability,
+    updateOrderStatus,
+    assignOrderRider,
     deleteOrder,
     deleteReview,
     deleteComplaint,
@@ -158,6 +164,32 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   const [inspectTab, setInspectTab] = useState<'menu' | 'bank' | 'orders' | 'reviews' | 'complaints'>('menu');
   const [inspectCategory, setInspectCategory] = useState<string>('ALL');
   const [foodRestFilter, setFoodRestFilter] = useState<string>('all');
+  const [riderModalOrder, setRiderModalOrder] = useState<Order | null>(null);
+  const [riderForm, setRiderForm] = useState({
+    name: '',
+    phone: '',
+    vehicle: 'Rapido Delivery',
+  });
+
+  const openRiderModal = (ord: Order) => {
+    setRiderModalOrder(ord);
+    setRiderForm({
+      name: ord.rider?.name || '',
+      phone: ord.rider?.phone || '',
+      vehicle: ord.rider?.vehicle || 'Rapido Delivery',
+    });
+  };
+
+  const handleSaveRider = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!riderModalOrder) return;
+    if (!riderForm.name.trim() || !riderForm.phone.trim()) {
+      pushToast('Rider details required', 'Enter both rider name and phone number.', 'default');
+      return;
+    }
+    assignOrderRider(riderModalOrder.id, riderForm);
+    setRiderModalOrder(null);
+  };
 
   // Admin Dish Editor Modal state
   const [dishEditor, setDishEditor] = useState<DishEditorState | null>(null);
@@ -1643,46 +1675,123 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
           </div>
         )}
 
-        {/* ORDERS TAB (with Delete) */}
+        {/* ORDERS TAB (Full Admin Control + Rapido Rider Assign + Delete) */}
         {!inspectedRestaurant && tab === 'orders' && (
-          <div className="overflow-x-auto rounded-2xl border border-[#E6E2DC] bg-white">
-            <table className="w-full min-w-[760px] text-left text-xs tabular-nums">
-              <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] font-semibold text-[#6B655E]">
-                <tr>
-                  <th className="px-5 py-3">Order</th>
-                  <th className="px-5 py-3">Customer</th>
-                  <th className="px-5 py-3">Restaurant</th>
-                  <th className="px-5 py-3 text-right">Total</th>
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F0ECE6]">
-                {orders.map((o) => (
-                  <tr key={o.id}>
-                    <td className="px-5 py-3 font-mono font-semibold">{o.orderNumber}</td>
-                    <td className="px-5 py-3">{o.customerName}</td>
-                    <td className="px-5 py-3">{o.restaurantName}</td>
-                    <td className="px-5 py-3 text-right font-mono font-semibold">₹{o.totalAmount}</td>
-                    <td className="px-5 py-3 capitalize font-semibold">{o.status.replace(/_/g, ' ')}</td>
-                    <td className="px-5 py-3 text-right">
-                      <button
-                        onClick={() =>
-                          setConfirmDelete({
-                            title: `Delete Order ${o.orderNumber}?`,
-                            message: 'This will permanently delete this order record.',
-                            onConfirm: () => deleteOrder(o.id),
-                          })
-                        }
-                        className="inline-flex items-center gap-1 rounded-md border border-[#D92B3A]/30 px-2.5 py-1 font-semibold text-[#D92B3A] cursor-pointer"
-                      >
-                        <Trash2 className="h-3 w-3" /> Delete
-                      </button>
-                    </td>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-semibold">Orders &amp; Rider Dispatch ({orders.length})</h2>
+              <p className="text-xs text-[#6B655E]">
+                Restaurants only see Accept Order &amp; Order Ready. Assign Rapido rider &amp; update delivery steps here.
+              </p>
+            </div>
+            <div className="overflow-x-auto rounded-2xl border border-[#E6E2DC] bg-white">
+              <table className="w-full min-w-[960px] text-left text-xs tabular-nums">
+                <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] font-semibold text-[#6B655E]">
+                  <tr>
+                    <th className="px-4 py-3">Order</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Restaurant</th>
+                    <th className="px-4 py-3">Prep Timer</th>
+                    <th className="px-4 py-3">Rider (Rapido)</th>
+                    <th className="px-4 py-3">Delivery Status</th>
+                    <th className="px-4 py-3 text-right">Total</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-[#F0ECE6]">
+                  {orders.map((o) => {
+                    const isDelayed =
+                      (o.status === 'confirmed' || o.status === 'preparing') &&
+                      o.prepDeadlineAt &&
+                      Date.now() > new Date(o.prepDeadlineAt).getTime();
+                    return (
+                      <tr key={o.id} className={isDelayed ? 'bg-[#FEF2F2]/60' : ''}>
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-semibold">{o.orderNumber}</p>
+                          <p className="text-[11px] text-[#6B655E]">{o.dateKey}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#141210]">{o.customerName}</p>
+                          <a href={`tel:${o.customerPhone.replace(/\s+/g, '')}`} className="font-mono text-[11px] text-[#D92B3A] hover:underline">
+                            {o.customerPhone}
+                          </a>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-medium text-[#141210]">{o.restaurantName}</p>
+                          <p className="text-[11px] text-[#6B655E]">{o.items.length} item(s)</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          {isDelayed ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#D92B3A]">
+                              <Clock className="h-3.5 w-3.5" /> DELAYED
+                            </span>
+                          ) : o.status === 'ready' ? (
+                            <span className="font-semibold text-[#15803D]">Ready</span>
+                          ) : (
+                            <span className="text-[#6B655E]">{o.prepTimeMins || 15} min</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {o.rider ? (
+                            <div>
+                              <p className="font-semibold text-[#141210]">{o.rider.name}</p>
+                              <a href={`tel:${o.rider.phone.replace(/\s+/g, '')}`} className="font-mono text-[11px] text-[#15803D] hover:underline">
+                                {o.rider.phone}
+                              </a>
+                              <p className="text-[10px] text-[#6B655E]">{o.rider.vehicle}</p>
+                            </div>
+                          ) : (
+                            <span className="font-semibold text-[#B45309]">Assigning soon</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <select
+                            value={o.status}
+                            onChange={(e) => updateOrderStatus(o.id, e.target.value as OrderStatus)}
+                            className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-xs font-semibold capitalize text-[#141210] focus:border-[#D92B3A] focus:outline-none"
+                          >
+                            <option value="placed">Placed</option>
+                            <option value="confirmed">Accepted (Preparing)</option>
+                            <option value="preparing">Preparing</option>
+                            <option value="ready">Order Ready</option>
+                            <option value="picked_up">Picked Up by Rider</option>
+                            <option value="out_for_delivery">Out for Delivery</option>
+                            <option value="delivered">Delivered</option>
+                            <option value="cancelled">Cancelled</option>
+                          </select>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold">₹{o.totalAmount}</td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openRiderModal(o)}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#2B2723] whitespace-nowrap cursor-pointer"
+                            >
+                              <Bike className="h-3 w-3" />
+                              {o.rider ? 'Edit Rider' : 'Assign Rider'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDelete({
+                                  title: `Delete Order ${o.orderNumber}?`,
+                                  message: 'This will permanently delete this order record.',
+                                  onConfirm: () => deleteOrder(o.id),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[#D92B3A]/30 px-2 py-1.5 font-semibold text-[#D92B3A] cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -3434,6 +3543,105 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
               >
                 Save Restaurant Changes
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Assign / Edit Rider Modal (Rapido / Delivery Partner) */}
+      {riderModalOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <form
+            onSubmit={handleSaveRider}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-[#F0ECE6] pb-3">
+              <div>
+                <h3 className="font-display text-lg font-bold text-[#141210]">
+                  Assign Rider · {riderModalOrder.orderNumber}
+                </h3>
+                <p className="text-xs text-[#6B655E]">
+                  {riderModalOrder.restaurantName} → {riderModalOrder.customerName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRiderModalOrder(null)}
+                className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-[#141210]">Rider Name *</span>
+                <input
+                  type="text"
+                  required
+                  value={riderForm.name}
+                  onChange={(e) => setRiderForm((p) => ({ ...p, name: e.target.value }))}
+                  placeholder="e.g. Rajesh Kumar"
+                  className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm focus:border-[#D92B3A] focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-[#141210]">Rider Phone Number *</span>
+                <input
+                  type="tel"
+                  required
+                  value={riderForm.phone}
+                  onChange={(e) => setRiderForm((p) => ({ ...p, phone: e.target.value }))}
+                  placeholder="e.g. +91 98201 55443"
+                  className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono focus:border-[#D92B3A] focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-[#141210]">Partner / Vehicle Details</span>
+                <input
+                  type="text"
+                  value={riderForm.vehicle}
+                  onChange={(e) => setRiderForm((p) => ({ ...p, vehicle: e.target.value }))}
+                  placeholder="e.g. Rapido · MH 02 AB 1234"
+                  className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm focus:border-[#D92B3A] focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <p className="rounded-lg bg-[#F0FDF4] px-3 py-2 text-[11px] text-[#166534]">
+              Once saved, both the <strong>restaurant</strong> and the <strong>customer</strong> will immediately see this rider&apos;s name &amp; call number.
+            </p>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[#F0ECE6] pt-3">
+              {riderModalOrder.rider ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    assignOrderRider(riderModalOrder.id, null);
+                    setRiderModalOrder(null);
+                  }}
+                  className="rounded-lg border border-[#D92B3A]/30 px-3 py-2 text-xs font-semibold text-[#D92B3A] hover:bg-[#FEF2F2] cursor-pointer"
+                >
+                  Clear Rider
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRiderModalOrder(null)}
+                  className="rounded-lg border border-[#E6E2DC] px-4 py-2 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] cursor-pointer"
+                >
+                  Assign &amp; Notify
+                </button>
+              </div>
             </div>
           </form>
         </div>

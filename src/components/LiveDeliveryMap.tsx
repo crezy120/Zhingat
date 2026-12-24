@@ -77,13 +77,21 @@ export function LiveDeliveryMap({ order, onSimulateNext, onCallRider }: LiveDeli
             {isDelivered
               ? 'Delivered to your doorstep'
               : order.status === 'out_for_delivery'
-              ? `${order.rider?.name || 'Rider'} is on the way`
+              ? order.rider
+                ? `${order.rider.name} is on the way`
+                : 'Assigning rider soon'
               : order.status === 'picked_up'
-              ? 'Rider picked up your order'
-              : order.status === 'preparing' || order.status === 'ready'
-              ? 'Kitchen is preparing your food'
-              : order.status === 'confirmed'
-              ? 'Restaurant accepted your order'
+              ? order.rider
+                ? `${order.rider.name} picked up your order`
+                : 'Order picked up · Assigning rider soon'
+              : order.status === 'ready'
+              ? order.rider
+                ? `Food ready · ${order.rider.name} arriving for pickup`
+                : 'Food ready · Assigning rider soon'
+              : order.status === 'preparing' || order.status === 'confirmed'
+              ? order.rider
+                ? `Kitchen preparing · Rider ${order.rider.name} assigned`
+                : 'Kitchen is preparing your food'
               : 'Waiting for restaurant confirmation'}
           </h3>
         </div>
@@ -314,28 +322,46 @@ export function LiveDeliveryMap({ order, onSimulateNext, onCallRider }: LiveDeli
       </div>
 
       {/* Rider Info Footer */}
-      {order.rider && (
+      {order.rider ? (
         <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#F4F1EC] text-sm font-semibold text-[#141210]">
-              {order.rider.name.split(' ').map((w) => w[0]).join('')}
+              {order.rider.name
+                .split(' ')
+                .map((w) => w[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase()}
             </div>
             <div>
               <p className="text-sm font-semibold text-[#141210]">{order.rider.name}</p>
               <p className="text-xs text-[#6B655E]">
-                {order.rider.vehicle} · Rating {order.rider.rating}
+                {order.rider.vehicle}
               </p>
             </div>
           </div>
-          <button
+          <a
+            href={`tel:${order.rider.phone.replace(/\s+/g, '')}`}
             onClick={() => onCallRider?.(order.rider!.phone)}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#E6E2DC] px-3.5 py-2 text-xs font-medium text-[#141210] transition-colors hover:bg-[#F8F7F4] whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-lg border border-[#E6E2DC] bg-[#FAF9F7] px-3.5 py-2 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#F0ECE6] whitespace-nowrap"
           >
             <Phone className="h-3.5 w-3.5 text-[#D92B3A]" />
             <span>Call Rider ({order.rider.phone})</span>
-          </button>
+          </a>
         </div>
-      )}
+      ) : !isDelivered && order.status !== 'cancelled' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FFFBEB] px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <Bike className="h-4 w-4 text-[#B45309]" />
+            <div>
+              <p className="text-xs font-semibold text-[#92400E]">Assigning rider soon</p>
+              <p className="text-[11px] text-[#B45309]">
+                Rider name and contact number will appear here once assigned.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

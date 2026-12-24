@@ -168,6 +168,11 @@ interface ZhingatContextValue {
   renameMenuCategory: (restaurantId: string, oldName: string, newName: string) => void;
   deleteMenuCategory: (restaurantId: string, categoryName: string) => void;
   updateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  assignOrderRider: (
+    orderId: string,
+    rider: { name: string; phone: string; vehicle?: string } | null
+  ) => void;
+  triggerPrepDelayAlert: (orderId: string) => void;
   replyToReview: (reviewId: string, reply: string) => void;
   updateComplaintStatus: (complaintId: string, status: ComplaintStatus, resolutionNote?: string) => void;
 
@@ -308,6 +313,14 @@ const NEXT_STATUS: Record<OrderStatus, OrderStatus | null> = {
 function makeCartKey(itemId: string, addons: MenuAddon[]): string {
   const addonIds = addons.map((a) => a.id).sort().join(',');
   return `${itemId}__${addonIds}`;
+}
+
+export function calculatePrepTimeMins(items: { quantity: number }[], subtotal: number): number {
+  const totalQty = items.reduce((s, i) => s + (i.quantity || 1), 0);
+  if (totalQty >= 5 || subtotal >= 1200) return 30;
+  if (totalQty >= 4 || subtotal >= 900) return 25;
+  if (totalQty >= 3 || subtotal >= 600) return 20;
+  return 15;
 }
 
 const ZhingatContext = createContext<ZhingatContextValue | null>(null);
@@ -520,9 +533,10 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
         restaurantPayout,
         paymentMethod: input.paymentMethod,
         status: 'placed',
-        rider: RIDER_POOL[Math.floor(Math.random() * RIDER_POOL.length)],
+        rider: undefined,
         riderProgress: 5,
-        etaMinutes: rest.deliveryTimeMins,
+        prepTimeMins: calculatePrepTimeMins(cart, subtotal),
+        etaMinutes: Math.max(rest.deliveryTimeMins, calculatePrepTimeMins(cart, subtotal) + 12),
         notes: input.notes,
         dateKey: todayKey,
         placedAt: nowIso,
@@ -946,23 +960,138 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
   const updateOrderStatus = useCallback(
     (orderId: string, status: OrderStatus) => {
       const meta = STATUS_PROGRESS[status];
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       mutateData((prev) => ({
         ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId
-            ? {
-                ...o,
-                status,
-                riderProgress: meta.progress,
-                etaMinutes: meta.eta,
-                updatedAt: new Date().toISOString(),
-              }
-            : o
-        ),
+        orders: prev.orders.map((o) => {
+          if (o.id !== orderId) return o;
+          const prepMins = o.prepTimeMins || calculatePrepTimeMins(o.items, o.subtotal);
+          const isAccepting = status === 'confirmed' && !o.acceptedAt;
+          const isReady = status === 'ready' && !o.readyAt;
+          return {
+            ...o,
+            status,
+            prepTimeMins: prepMins,
+            acceptedAt: isAccepting ? nowIso : o.acceptedAt,
+            prepDeadlineAt: isAccepting
+              ? new Date(nowMs + prepMins * 60 * 1000).toISOString()
+              : o.prepDeadlineAt,
+            readyAt: isReady ? nowIso : o.readyAt,
+            riderProgress: meta.progress,
+            etaMinutes: meta.eta,
+            updatedAt: nowIso,
+          };
+        }),
       }));
       pushToast('Order status updated', `Marked as ${status.replace(/_/g, ' ')}.`, 'success');
     },
     [mutateData, pushToast]
+  );
+
+  const assignOrderRider = useCallback(
+    (
+      orderId: string,
+      rider: { name: string; phone: string; vehicle?: string } | null
+    ) => {
+      const target = data.orders.find((o) => o.id === orderId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const cleanRider =
+        rider && rider.name.trim() && rider.phone.trim()
+          ? {
+              name: rider.name.trim(),
+              phone: rider.phone.trim(),
+              vehicle: rider.vehicle?.trim() || 'Rapido Delivery',
+              rating: 4.8,
+            }
+          : undefined;
+
+      mutateData((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) =>
+          o.id === orderId ? { ...o, rider: cleanRider, updatedAt: nowIso } : o
+        ),
+        notifications: cleanRider
+          ? [
+              {
+                id: `notif-${Date.now()}-rider-r`,
+                recipientRole: 'restaurant' as const,
+                restaurantId: target.restaurantId,
+                title: `Rider Assigned · ${target.orderNumber}`,
+                message: `${cleanRider.name} (${cleanRider.phone}) · ${cleanRider.vehicle} assigned for pickup.`,
+                orderId: target.id,
+                isRead: false,
+                createdAt: nowIso,
+              },
+              {
+                id: `notif-${Date.now()}-rider-c`,
+                recipientRole: 'customer' as const,
+                title: `Rider Assigned · ${target.orderNumber}`,
+                message: `${cleanRider.name} (${cleanRider.phone}) will deliver your order.`,
+                orderId: target.id,
+                isRead: false,
+                createdAt: nowIso,
+              },
+              ...prev.notifications,
+            ]
+          : prev.notifications,
+      }));
+      if (cleanRider) {
+        pushToast(
+          'Rider assigned',
+          `${cleanRider.name} (${cleanRider.phone}) is now visible to restaurant & customer.`,
+          'success'
+        );
+      } else {
+        pushToast('Rider removed', 'Order shows Assigning rider soon.', 'default');
+      }
+    },
+    [data.orders, mutateData, pushToast]
+  );
+
+  const triggerPrepDelayAlert = useCallback(
+    (orderId: string) => {
+      const target = data.orders.find((o) => o.id === orderId);
+      if (!target || target.delayAlertSent || target.status === 'ready' || target.status === 'delivered' || target.status === 'cancelled') {
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      mutateData((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) =>
+          o.id === orderId ? { ...o, delayAlertSent: true, updatedAt: nowIso } : o
+        ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-delay-r`,
+            recipientRole: 'restaurant' as const,
+            restaurantId: target.restaurantId,
+            title: `Delivery Delay Alert · ${target.orderNumber}`,
+            message: `Preparation timer finished! Please mark ${target.orderNumber} as Order Ready immediately.`,
+            orderId: target.id,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          {
+            id: `notif-${Date.now()}-delay-a`,
+            recipientRole: 'admin' as const,
+            title: `Kitchen Delay · ${target.orderNumber}`,
+            message: `${target.restaurantName} exceeded its ${target.prepTimeMins || 15} min prep timer.`,
+            orderId: target.id,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast(
+        `Order ${target.orderNumber} Delayed!`,
+        'Prep time ended. Please mark Order Ready immediately.',
+        'alert'
+      );
+    },
+    [data.orders, mutateData, pushToast]
   );
 
   const advanceOrderTracking = useCallback(
@@ -1347,6 +1476,8 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     renameMenuCategory,
     deleteMenuCategory,
     updateOrderStatus,
+    assignOrderRider,
+    triggerPrepDelayAlert,
     replyToReview,
     updateComplaintStatus,
     approveRestaurant,

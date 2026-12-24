@@ -1460,10 +1460,9 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
               </button>
             </div>
 
-            {activeTrackedOrder && activeTrackedOrder.status !== 'delivered' && (
+            {activeTrackedOrder && activeTrackedOrder.status !== 'delivered' && activeTrackedOrder.status !== 'cancelled' && (
               <LiveDeliveryMap
                 order={activeTrackedOrder}
-                onSimulateNext={() => advanceOrderTracking(activeTrackedOrder.id)}
                 onCallRider={(phone) => pushToast('Calling rider', `Connecting to ${phone}...`, 'default')}
               />
             )}
@@ -1495,12 +1494,37 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                       </div>
                       <span
                         className={`text-xs font-semibold capitalize ${
-                          ord.status === 'delivered' ? 'text-[#15803D]' : 'text-[#D92B3A]'
+                          ord.status === 'delivered'
+                            ? 'text-[#15803D]'
+                            : ord.status === 'cancelled'
+                            ? 'text-[#6B655E]'
+                            : 'text-[#D92B3A]'
                         }`}
                       >
                         {ord.status.replace(/_/g, ' ')}
                       </span>
                     </div>
+
+                    {ord.status !== 'delivered' && ord.status !== 'cancelled' && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F8F7F4] px-3 py-2 text-xs">
+                        {ord.rider ? (
+                          <>
+                            <span className="font-medium text-[#141210]">
+                              Rider: <strong>{ord.rider.name}</strong> ({ord.rider.vehicle})
+                            </span>
+                            <a
+                              href={`tel:${ord.rider.phone.replace(/\s+/g, '')}`}
+                              className="inline-flex items-center gap-1 font-mono font-semibold text-[#D92B3A] hover:underline"
+                            >
+                              <Phone className="h-3 w-3" />
+                              {ord.rider.phone}
+                            </a>
+                          </>
+                        ) : (
+                          <span className="font-semibold text-[#B45309]">Assigning rider soon</span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mt-3 space-y-1.5 border-t border-[#F0ECE6] pt-3 text-xs">
                       {ord.items.map((i, idx) => (

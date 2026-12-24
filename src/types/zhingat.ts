@@ -140,6 +140,11 @@ export interface Order {
   rider?: RiderInfo;
   riderProgress: number;
   etaMinutes: number;
+  prepTimeMins?: number;
+  acceptedAt?: string;
+  prepDeadlineAt?: string;
+  readyAt?: string;
+  delayAlertSent?: boolean;
   notes?: string;
   dateKey: string;
   placedAt: string;
