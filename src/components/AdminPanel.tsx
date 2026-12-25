@@ -10,6 +10,7 @@ import {
   Copy,
   Database,
   Eye,
+  EyeOff,
   ImagePlus,
   KeyRound,
   LogOut,
@@ -21,6 +22,8 @@ import {
   Star,
   Tag,
   Trash2,
+  Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -33,10 +36,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { IMAGES } from '../lib/seed';
+import { formatDateKey, IMAGES } from '../lib/seed';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { useZhingat } from '../lib/store';
 import type {
+  Complaint,
   ComplaintStatus,
   Coupon,
   InspirationItem,
@@ -45,6 +49,7 @@ import type {
   OfferBanner,
   Order,
   OrderStatus,
+  PayoutSettlement,
   Restaurant,
   StoreConfig,
 } from '../types/zhingat';
@@ -71,8 +76,10 @@ type AdminTab =
   | 'restaurants'
   | 'food'
   | 'orders'
+  | 'customers'
   | 'complaints'
   | 'reviews'
+  | 'wallet'
   | 'payouts'
   | 'coupons'
   | 'cms'
@@ -102,6 +109,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     pendingRestaurants,
     menuItems,
     orders,
+    customers,
     payouts,
     reviews,
     complaints,
@@ -127,11 +135,15 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     deleteReview,
     deleteComplaint,
     updateComplaintStatus,
+    issueComplaintRefund,
     deletePayout,
+    deleteCustomer,
+    adjustPayout,
     settlePayout,
     updateStoreConfig,
     addCoupon,
     updateCoupon,
+    resetCouponUsage,
     deleteCoupon,
     addInspirationItem,
     updateInspirationItem,
@@ -164,6 +176,115 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   const [inspectTab, setInspectTab] = useState<'menu' | 'bank' | 'orders' | 'reviews' | 'complaints'>('menu');
   const [inspectCategory, setInspectCategory] = useState<string>('ALL');
   const [foodRestFilter, setFoodRestFilter] = useState<string>('all');
+  const [walletFromDate, setWalletFromDate] = useState<string>('');
+  const [walletToDate, setWalletToDate] = useState<string>('');
+  const [adjustModalPayout, setAdjustModalPayout] = useState<PayoutSettlement | null>(null);
+  const [adjustForm, setAdjustForm] = useState<{
+    type: 'deduct' | 'credit';
+    amount: string;
+    remark: string;
+  }>({
+    type: 'deduct',
+    amount: '',
+    remark: '',
+  });
+
+  const openAdjustModal = (p: PayoutSettlement) => {
+    const existing = p.adjustmentAmount || 0;
+    setAdjustModalPayout(p);
+    setAdjustForm({
+      type: existing > 0 ? 'credit' : 'deduct',
+      amount: existing === 0 ? '' : String(Math.abs(existing)),
+      remark: p.adjustmentRemark || '',
+    });
+  };
+
+  const handleSaveAdjustment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustModalPayout) return;
+    const rawAmt = Math.max(0, Math.round(Number(adjustForm.amount) || 0));
+    const signed = adjustForm.type === 'deduct' ? -rawAmt : rawAmt;
+    if (rawAmt > 0 && !adjustForm.remark.trim()) {
+      pushToast('Remark required', 'Please enter why this amount is being adjusted/deducted.', 'default');
+      return;
+    }
+    adjustPayout(adjustModalPayout.id, signed, adjustForm.remark.trim());
+    setAdjustModalPayout(null);
+  };
+
+  // Date-wise Wallet Sales Aggregation (Orders + Payout Adjustments)
+  const walletDailyRows = useMemo(() => {
+    const dateSet = new Set<string>();
+    orders.forEach((o) => dateSet.add(o.dateKey));
+    payouts.forEach((p) => dateSet.add(p.dateKey));
+
+    return Array.from(dateSet)
+      .filter((d) => (!walletFromDate || d >= walletFromDate) && (!walletToDate || d <= walletToDate))
+      .sort((a, b) => b.localeCompare(a))
+      .map((dateKey) => {
+        const dayOrders = orders.filter((o) => o.dateKey === dateKey && o.status !== 'cancelled');
+        const deliveredOrders = dayOrders.filter((o) => o.status === 'delivered').length;
+        const dayPayouts = payouts.filter((p) => p.dateKey === dateKey);
+
+        const orderGross = dayOrders.reduce((s, o) => s + o.subtotal, 0);
+        const payoutGross = dayPayouts.reduce((s, p) => s + p.grossSales, 0);
+        const grossSales = Math.max(orderGross, payoutGross);
+
+        const orderCount = Math.max(dayOrders.length, dayPayouts.reduce((s, p) => s + p.orderCount, 0));
+        const commission = Math.max(
+          dayOrders.reduce((s, o) => s + o.commissionAmount, 0),
+          dayPayouts.reduce((s, p) => s + p.commissionDeducted, 0)
+        );
+        const adjustments = dayPayouts.reduce((s, p) => s + (p.adjustmentAmount || 0), 0);
+        const netRestaurantPayout = Math.max(0, grossSales - commission + adjustments);
+        const settledPayout = dayPayouts
+          .filter((p) => p.status === 'settled')
+          .reduce((s, p) => s + p.netPayout, 0);
+        const pendingPayout = Math.max(0, netRestaurantPayout - settledPayout);
+
+        return {
+          dateKey,
+          orderCount,
+          deliveredOrders,
+          grossSales,
+          commission,
+          adjustments,
+          netRestaurantPayout,
+          settledPayout,
+          pendingPayout,
+        };
+      });
+  }, [orders, payouts, walletFromDate, walletToDate]);
+
+  const walletTotals = useMemo(
+    () =>
+      walletDailyRows.reduce(
+        (acc, r) => ({
+          orderCount: acc.orderCount + r.orderCount,
+          grossSales: acc.grossSales + r.grossSales,
+          commission: acc.commission + r.commission,
+          adjustments: acc.adjustments + r.adjustments,
+          netRestaurantPayout: acc.netRestaurantPayout + r.netRestaurantPayout,
+          pendingPayout: acc.pendingPayout + r.pendingPayout,
+        }),
+        { orderCount: 0, grossSales: 0, commission: 0, adjustments: 0, netRestaurantPayout: 0, pendingPayout: 0 }
+      ),
+    [walletDailyRows]
+  );
+
+  const walletChartData = useMemo(
+    () =>
+      [...walletDailyRows]
+        .reverse()
+        .map((r) => ({
+          date: r.dateKey.slice(5),
+          Sales: r.grossSales,
+          Commission: r.commission,
+          Payout: r.netRestaurantPayout,
+        })),
+    [walletDailyRows]
+  );
+
   const [riderModalOrder, setRiderModalOrder] = useState<Order | null>(null);
   const [riderForm, setRiderForm] = useState({
     name: '',
@@ -217,6 +338,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     ownerName: '',
     ownerPhone: '',
     ownerEmail: '',
+    password: '',
     cuisineText: '',
     address: '',
     city: '',
@@ -236,6 +358,11 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     bankIfsc: '',
     upiId: '',
   });
+  const [showInspectorPass, setShowInspectorPass] = useState(false);
+  const [resetPassDraft, setResetPassDraft] = useState('');
+  const [refundModalComplaint, setRefundModalComplaint] = useState<Complaint | null>(null);
+  const [refundForm, setRefundForm] = useState({ amount: '', reason: '' });
+  const [refundError, setRefundError] = useState('');
 
   // Coupons Manager local state
   const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
@@ -247,7 +374,10 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     value: 50,
     maxDiscount: 100,
     isActive: true,
+    singleUsePerUser: true,
+    firstOrderOnly: false,
   });
+  const [customerSearch, setCustomerSearch] = useState('');
 
   // Admin Settings local state (Password + Cuisines + Inspiration)
   const [pwCurrent, setPwCurrent] = useState('');
@@ -528,6 +658,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       ownerName: r.ownerName,
       ownerPhone: r.ownerPhone,
       ownerEmail: r.ownerEmail,
+      password: r.password || '',
       cuisineText: r.cuisine.join(', '),
       address: r.address,
       city: r.city,
@@ -558,6 +689,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       ownerName: restForm.ownerName.trim(),
       ownerPhone: restForm.ownerPhone.trim(),
       ownerEmail: restForm.ownerEmail.trim(),
+      ...(restForm.password.trim() ? { password: restForm.password.trim() } : {}),
       cuisine: restForm.cuisineText
         .split(',')
         .map((c) => c.trim())
@@ -598,6 +730,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       value: Math.max(1, Number(couponForm.value) || 1),
       maxDiscount: Math.max(1, Number(couponForm.maxDiscount) || Number(couponForm.value) || 1),
       isActive: couponForm.isActive,
+      singleUsePerUser: couponForm.singleUsePerUser,
+      firstOrderOnly: couponForm.firstOrderOnly,
     };
     if (editingCouponId) {
       updateCoupon(editingCouponId, payload);
@@ -613,6 +747,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       value: 50,
       maxDiscount: 100,
       isActive: true,
+      singleUsePerUser: true,
+      firstOrderOnly: false,
     });
   };
 
@@ -626,6 +762,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       value: c.value,
       maxDiscount: c.maxDiscount,
       isActive: c.isActive,
+      singleUsePerUser: c.singleUsePerUser ?? true,
+      firstOrderOnly: c.firstOrderOnly ?? false,
     });
   };
 
@@ -806,13 +944,91 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     );
   }
 
+  const allCustomerRows = (() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        canDelete: boolean;
+        name: string;
+        email: string;
+        phone: string;
+        addresses: string[];
+        deviceId: string;
+        totalOrders: number;
+        totalSpent: number;
+        lastSeenAt: string;
+      }
+    >();
+
+    customers.forEach((c) => {
+      const key = (c.email || c.phone || c.id).toLowerCase();
+      map.set(key, {
+        id: c.id,
+        canDelete: true,
+        name: c.name,
+        email: c.email,
+        phone: c.phone,
+        addresses: c.addresses
+          .map((a) => [a.line1, a.area, a.city].filter(Boolean).join(', ') + (a.pincode ? ` - ${a.pincode}` : ''))
+          .filter(Boolean),
+        deviceId: c.deviceId || '—',
+        totalOrders: c.totalOrders,
+        totalSpent: c.totalSpent,
+        lastSeenAt: c.lastSeenAt,
+      });
+    });
+
+    orders.forEach((o) => {
+      const key = (o.customerEmail || o.customerId || o.customerPhone || o.id).toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        if (o.deliveryAddress && !existing.addresses.includes(o.deliveryAddress)) {
+          existing.addresses.push(o.deliveryAddress);
+        }
+        return;
+      }
+      const matchingOrders = orders.filter(
+        (x) => (x.customerEmail || x.customerId || x.customerPhone).toLowerCase() === key && x.status !== 'cancelled'
+      );
+      map.set(key, {
+        id: `ord-cust-${o.id}`,
+        canDelete: false,
+        name: o.customerName,
+        email: o.customerEmail || (o.customerId.includes('@') ? o.customerId : '—'),
+        phone: o.customerPhone,
+        addresses: Array.from(new Set(matchingOrders.map((x) => x.deliveryAddress).filter(Boolean))),
+        deviceId: o.deviceId || '—',
+        totalOrders: matchingOrders.length,
+        totalSpent: matchingOrders.reduce((s, x) => s + x.totalAmount, 0),
+        lastSeenAt: o.placedAt,
+      });
+    });
+
+    const q = customerSearch.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((row) => {
+        if (!q) return true;
+        return (
+          row.name.toLowerCase().includes(q) ||
+          row.phone.toLowerCase().includes(q) ||
+          row.email.toLowerCase().includes(q) ||
+          row.addresses.some((a) => a.toLowerCase().includes(q)) ||
+          row.deviceId.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.lastSeenAt || '').localeCompare(a.lastSeenAt || ''));
+  })();
+
   const tabs: { id: AdminTab; label: string }[] = [
     { id: 'approvals', label: `Approvals (${pendingRestaurants.length})` },
     { id: 'restaurants', label: 'Restaurants' },
     { id: 'food', label: 'Food Items' },
     { id: 'orders', label: 'Orders' },
+    { id: 'customers', label: `Customers (${allCustomerRows.length})` },
     { id: 'complaints', label: `Complaints (${totals.openComplaints})` },
     { id: 'reviews', label: 'Reviews' },
+    { id: 'wallet', label: 'Wallet' },
     { id: 'payouts', label: 'Payouts' },
     { id: 'coupons', label: `Coupons (${coupons.length})` },
     { id: 'cms', label: 'Store Editor' },
@@ -1149,21 +1365,155 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   <h3 className="font-display text-base font-bold">KYC, Legal &amp; Contact Details</h3>
                   <div className="divide-y divide-[#F0ECE6] text-xs">
                     {[
-                      { label: 'Owner Name', val: inspectedRestaurant.ownerName },
+                      { label: 'Name as per PAN', val: inspectedRestaurant.ownerName },
+                      {
+                        label: 'Bank Name Match',
+                        val: inspectedRestaurant.bankNameVerified
+                          ? 'Auto-Verified with PAN'
+                          : inspectedRestaurant.bankAccountHolder &&
+                            inspectedRestaurant.bankAccountHolder.trim().toLowerCase() ===
+                              inspectedRestaurant.ownerName.trim().toLowerCase()
+                          ? 'Matched'
+                          : 'Pending Check',
+                      },
                       { label: 'Phone', val: inspectedRestaurant.ownerPhone, mono: true },
                       { label: 'Email', val: inspectedRestaurant.ownerEmail },
                       { label: 'Full Address', val: `${inspectedRestaurant.address}, ${inspectedRestaurant.city}` },
                       { label: 'FSSAI License', val: inspectedRestaurant.fssaiLicense, mono: true },
                       { label: 'GSTIN', val: inspectedRestaurant.gstNumber || 'Not provided', mono: true },
                       { label: 'PAN Number', val: inspectedRestaurant.panNumber || 'Not provided', mono: true },
+                      { label: 'Aadhaar Number', val: inspectedRestaurant.aadhaarNumber || 'Not provided', mono: true },
                     ].map((row) => (
                       <div key={row.label} className="flex items-center justify-between gap-3 py-2.5">
                         <span className="text-[#6B655E] shrink-0">{row.label}</span>
-                        <span className={`text-right font-semibold text-[#141210] ${row.mono ? 'font-mono' : ''}`}>
+                        <span
+                          className={`text-right font-semibold ${
+                            row.val === 'Auto-Verified with PAN' || row.val === 'Matched'
+                              ? 'text-[#15803D]'
+                              : 'text-[#141210]'
+                          } ${row.mono ? 'font-mono' : ''}`}
+                        >
                           {row.val}
                         </span>
                       </div>
                     ))}
+                  </div>
+                  {(inspectedRestaurant.fssaiDocUrl || inspectedRestaurant.panDocUrl || inspectedRestaurant.aadhaarDocUrl) && (
+                    <div className="space-y-2 border-t border-[#F0ECE6] pt-3">
+                      <p className="text-xs font-bold text-[#141210]">Uploaded KYC Documents</p>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        {[
+                          { label: 'FSSAI Certificate', url: inspectedRestaurant.fssaiDocUrl, name: inspectedRestaurant.fssaiDocName },
+                          { label: 'PAN Card', url: inspectedRestaurant.panDocUrl, name: inspectedRestaurant.panDocName },
+                          { label: 'Aadhaar Card', url: inspectedRestaurant.aadhaarDocUrl, name: inspectedRestaurant.aadhaarDocName },
+                        ].map((doc) =>
+                          doc.url ? (
+                            <div key={doc.label} className="rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-2.5 space-y-2">
+                              <p className="text-[11px] font-semibold text-[#141210]">{doc.label}</p>
+                              {doc.url.startsWith('data:image/') ? (
+                                <img src={doc.url} alt={doc.label} className="h-24 w-full rounded-lg object-cover border border-[#E6E2DC]" />
+                              ) : (
+                                <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-[#E6E2DC] bg-white text-[11px] font-mono text-[#6B655E]">
+                                  PDF Document
+                                </div>
+                              )}
+                              <a
+                                href={doc.url}
+                                download={doc.name || `${doc.label.toLowerCase().replace(/\s+/g, '-')}`}
+                                className="inline-flex w-full items-center justify-center rounded-lg bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#2A2622]"
+                              >
+                                Download {doc.label}
+                              </a>
+                            </div>
+                          ) : null
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Partner Login Credentials (ID / Password + Reset) */}
+                <div className="rounded-2xl border border-[#E6E2DC] bg-white p-6 space-y-4 lg:col-span-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 font-display text-base font-bold">
+                      <KeyRound className="h-4 w-4 text-[#D92B3A]" />
+                      Partner Login Credentials (Support &amp; Reset)
+                    </h3>
+                    <p className="text-xs text-[#6B655E]">
+                      If this restaurant forgets its login ID or password, verify the owner and view or reset credentials here.
+                    </p>
+                  </div>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div className="rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3.5 space-y-1">
+                      <p className="text-[11px] font-semibold text-[#6B655E]">Login ID (Email)</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-sm font-semibold text-[#141210] truncate">
+                          {inspectedRestaurant.ownerEmail}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('Login ID', inspectedRestaurant.ownerEmail)}
+                          className="text-[#D92B3A] hover:opacity-75 cursor-pointer shrink-0"
+                          aria-label="Copy login email"
+                        >
+                          <Copy className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3.5 space-y-1">
+                      <p className="text-[11px] font-semibold text-[#6B655E]">Current Password</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-sm font-semibold text-[#141210]">
+                          {showInspectorPass
+                            ? inspectedRestaurant.password || 'partner123'
+                            : '••••••••'}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setShowInspectorPass((v) => !v)}
+                            className="inline-flex items-center gap-1 rounded border border-[#E6E2DC] bg-white px-2 py-1 text-[11px] font-semibold text-[#141210] cursor-pointer"
+                          >
+                            {showInspectorPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            {showInspectorPass ? 'Hide' : 'Show'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyText('Partner Password', inspectedRestaurant.password || 'partner123')}
+                            className="text-[#D92B3A] hover:opacity-75 cursor-pointer"
+                            aria-label="Copy password"
+                          >
+                            <Copy className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={resetPassDraft}
+                      onChange={(e) => setResetPassDraft(e.target.value)}
+                      placeholder="Set new password (min 6 characters)..."
+                      className="flex-1 min-w-[220px] rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = resetPassDraft.trim();
+                        if (clean.length < 6) {
+                          pushToast('Too short', 'New password must be at least 6 characters.', 'alert');
+                          return;
+                        }
+                        updateRestaurantProfile(inspectedRestaurant.id, { password: clean });
+                        setResetPassDraft('');
+                        setShowInspectorPass(true);
+                        pushToast('Password reset', `New password saved for ${inspectedRestaurant.name}.`, 'success');
+                      }}
+                      className="rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2A2622] cursor-pointer"
+                    >
+                      Reset Partner Password
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1476,6 +1826,20 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                           <p className="font-mono text-[11px]">
                             FSSAI: {r.fssaiLicense} · {dishCount} uploaded {dishCount === 1 ? 'dish' : 'dishes'}
                           </p>
+                          <div className="flex flex-wrap gap-1.5 pt-1 text-[10px] font-semibold">
+                            {r.fssaiDocUrl && (
+                              <span className="rounded bg-[#15803D]/10 px-1.5 py-0.5 text-[#15803D]">FSSAI Doc ✓</span>
+                            )}
+                            {r.panDocUrl && (
+                              <span className="rounded bg-[#15803D]/10 px-1.5 py-0.5 text-[#15803D]">PAN Doc ✓</span>
+                            )}
+                            {r.aadhaarDocUrl && (
+                              <span className="rounded bg-[#15803D]/10 px-1.5 py-0.5 text-[#15803D]">Aadhaar Doc ✓</span>
+                            )}
+                            {r.bankNameVerified && (
+                              <span className="rounded bg-[#15803D]/10 px-1.5 py-0.5 text-[#15803D]">PAN–Bank Matched ✓</span>
+                            )}
+                          </div>
                         </div>
                       </button>
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F0ECE6] bg-[#FAF9F7] px-5 py-3 text-xs">
@@ -1541,6 +1905,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                       <td className="px-5 py-3.5">
                         <p>{r.ownerName}</p>
                         <p className="font-mono text-[#6B655E]">{r.ownerPhone}</p>
+                        <p className="font-mono text-[11px] text-[#847D73]">{r.ownerEmail}</p>
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono tabular-nums">{dishCount}</td>
                       <td className="px-5 py-3.5 font-semibold capitalize">{r.status}</td>
@@ -1844,19 +2209,45 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   {c.evidenceImage && (
                     <FoodImage src={c.evidenceImage} alt="Complaint proof" className="h-28 w-40 rounded-lg border border-[#E6E2DC] object-cover" />
                   )}
-                  <div className="flex gap-2">
+                  {c.refundDeducted && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D92B3A]/25 bg-[#FEF2F2] px-4 py-2.5 text-xs">
+                      <span className="font-bold text-[#D92B3A]">
+                        Refunded ₹{(c.refundAmount || 0).toLocaleString('en-IN')} · Auto-deducted from {c.restaurantName || 'restaurant'}&apos;s payout
+                      </span>
+                      <span className="text-[#6B655E]">
+                        Reason: <strong className="text-[#141210]">{c.refundReason || c.category}</strong>
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
                     <input
                       type="text"
                       value={cmpDrafts[c.id] ?? c.resolutionNote ?? ''}
                       onChange={(e) => setCmpDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
                       placeholder="Write admin resolution / refund note..."
-                      className="flex-1 rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                      className="flex-1 min-w-[200px] rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
                     />
+                    {c.restaurantId && !c.refundDeducted && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRefundModalComplaint(c);
+                          setRefundForm({
+                            amount: '',
+                            reason: `${c.category}${c.description ? ` — ${c.description.slice(0, 60)}` : ''}`,
+                          });
+                          setRefundError('');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#D92B3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B91E2C] cursor-pointer"
+                      >
+                        <Wallet className="h-3.5 w-3.5" /> Refund &amp; Deduct
+                      </button>
+                    )}
                     <button
                       onClick={() => updateComplaintStatus(c.id, 'resolved', cmpDrafts[c.id] || 'Resolved by Admin')}
                       className="rounded-lg bg-[#15803D] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                     >
-                      Save & Resolve
+                      Save &amp; Resolve
                     </button>
                   </div>
                 </div>
@@ -1905,35 +2296,254 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
           </div>
         )}
 
-        {/* PAYOUTS TAB (Full Restaurant Bank Details + Delete Payout) */}
+        {/* WALLET TAB — Date-Wise Sales Ledger & Zhingat Earnings */}
+        {!inspectedRestaurant && tab === 'wallet' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E6E2DC] bg-white p-5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#D92B3A]/10 text-[#D92B3A]">
+                  <Wallet className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-xl font-bold text-[#141210]">Zhingat Wallet &amp; Daily Sales</h2>
+                  <p className="text-xs text-[#6B655E]">
+                    Filter by any date or range to track daily sales, commission earned, refund deductions, and payouts.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = formatDateKey(0);
+                    setWalletFromDate(t);
+                    setWalletToDate(t);
+                  }}
+                  className="rounded-lg border border-[#E6E2DC] bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold hover:bg-[#F0ECE6] cursor-pointer"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const y = formatDateKey(1);
+                    setWalletFromDate(y);
+                    setWalletToDate(y);
+                  }}
+                  className="rounded-lg border border-[#E6E2DC] bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold hover:bg-[#F0ECE6] cursor-pointer"
+                >
+                  Yesterday
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalletFromDate(formatDateKey(6));
+                    setWalletToDate(formatDateKey(0));
+                  }}
+                  className="rounded-lg border border-[#E6E2DC] bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold hover:bg-[#F0ECE6] cursor-pointer"
+                >
+                  Last 7 days
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalletFromDate('');
+                    setWalletToDate('');
+                  }}
+                  className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs font-semibold text-[#6B655E] hover:text-[#141210] cursor-pointer"
+                >
+                  All
+                </button>
+                <input
+                  type="date"
+                  value={walletFromDate}
+                  onChange={(e) => setWalletFromDate(e.target.value)}
+                  className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+                <span className="text-xs text-[#6B655E]">to</span>
+                <input
+                  type="date"
+                  value={walletToDate}
+                  onChange={(e) => setWalletToDate(e.target.value)}
+                  className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
+                <p className="text-xs text-[#6B655E]">Total Sales (Gross)</p>
+                <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#141210]">
+                  ₹{walletTotals.grossSales.toLocaleString('en-IN')}
+                </p>
+                <p className="mt-1 text-[11px] text-[#6B655E] tabular-nums">{walletTotals.orderCount} orders</p>
+              </div>
+              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
+                <p className="text-xs text-[#6B655E]">Zhingat Commission</p>
+                <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#15803D]">
+                  ₹{walletTotals.commission.toLocaleString('en-IN')}
+                </p>
+                <p className="mt-1 text-[11px] text-[#6B655E]">Platform earnings</p>
+              </div>
+              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
+                <p className="text-xs text-[#6B655E]">Refunds / Deductions</p>
+                <p
+                  className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
+                    walletTotals.adjustments < 0
+                      ? 'text-[#D92B3A]'
+                      : walletTotals.adjustments > 0
+                      ? 'text-[#15803D]'
+                      : 'text-[#6B655E]'
+                  }`}
+                >
+                  {walletTotals.adjustments < 0
+                    ? `−₹${Math.abs(walletTotals.adjustments).toLocaleString('en-IN')}`
+                    : walletTotals.adjustments > 0
+                    ? `+₹${walletTotals.adjustments.toLocaleString('en-IN')}`
+                    : '₹0'}
+                </p>
+                <p className="mt-1 text-[11px] text-[#6B655E]">Adjusted on payouts</p>
+              </div>
+              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
+                <p className="text-xs text-[#6B655E]">Net Restaurant Payout</p>
+                <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#141210]">
+                  ₹{walletTotals.netRestaurantPayout.toLocaleString('en-IN')}
+                </p>
+                <p className="mt-1 text-[11px] text-[#6B655E]">After commission &amp; adjustments</p>
+              </div>
+              <div className="rounded-2xl border border-[#E6E2DC] bg-[#141210] p-5 text-white">
+                <p className="text-xs text-white/70">Pending to Settle</p>
+                <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#FBBF24]">
+                  ₹{walletTotals.pendingPayout.toLocaleString('en-IN')}
+                </p>
+                <p className="mt-1 text-[11px] text-white/60">Payable to restaurants</p>
+              </div>
+            </div>
+
+            {walletChartData.length > 0 && (
+              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-6">
+                <h3 className="font-display text-base font-semibold">Date-wise sales vs commission &amp; payout</h3>
+                <div className="mt-4 h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={walletChartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#EDE9E2" />
+                      <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#6B655E' }} />
+                      <YAxis tick={{ fontSize: 11, fill: '#6B655E' }} />
+                      <Tooltip />
+                      <Bar dataKey="Sales" fill="#141210" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Commission" fill="#15803D" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Payout" fill="#D92B3A" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto rounded-2xl border border-[#E6E2DC] bg-white">
+              <table className="w-full min-w-[780px] text-left text-xs tabular-nums">
+                <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] text-[#6B655E]">
+                  <tr>
+                    <th className="px-5 py-3">Date</th>
+                    <th className="px-5 py-3 text-right">Orders</th>
+                    <th className="px-5 py-3 text-right">Gross Sales</th>
+                    <th className="px-5 py-3 text-right">Commission</th>
+                    <th className="px-5 py-3 text-right">Adjustments</th>
+                    <th className="px-5 py-3 text-right">Net Payout</th>
+                    <th className="px-5 py-3 text-right">Pending</th>
+                    <th className="px-5 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F0ECE6]">
+                  {walletDailyRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-5 py-10 text-center text-xs text-[#6B655E]">
+                        No sales found for the selected date range.
+                      </td>
+                    </tr>
+                  ) : (
+                    walletDailyRows.map((r) => (
+                      <tr key={r.dateKey} className="hover:bg-[#FAF9F7]">
+                        <td className="px-5 py-3 font-mono font-semibold">{r.dateKey}</td>
+                        <td className="px-5 py-3 text-right font-mono">{r.orderCount}</td>
+                        <td className="px-5 py-3 text-right font-mono font-semibold">₹{r.grossSales.toLocaleString('en-IN')}</td>
+                        <td className="px-5 py-3 text-right font-mono text-[#15803D]">₹{r.commission.toLocaleString('en-IN')}</td>
+                        <td
+                          className={`px-5 py-3 text-right font-mono font-semibold ${
+                            r.adjustments < 0 ? 'text-[#D92B3A]' : r.adjustments > 0 ? 'text-[#15803D]' : 'text-[#847D73]'
+                          }`}
+                        >
+                          {r.adjustments < 0
+                            ? `−₹${Math.abs(r.adjustments).toLocaleString('en-IN')}`
+                            : r.adjustments > 0
+                            ? `+₹${r.adjustments.toLocaleString('en-IN')}`
+                            : '—'}
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono font-semibold">₹{r.netRestaurantPayout.toLocaleString('en-IN')}</td>
+                        <td className="px-5 py-3 text-right font-mono text-[#B45309]">₹{r.pendingPayout.toLocaleString('en-IN')}</td>
+                        <td className="px-5 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayoutFilterDate(r.dateKey);
+                              setTab('payouts');
+                            }}
+                            className="rounded-md border border-[#E6E2DC] px-2.5 py-1 text-[11px] font-semibold hover:bg-[#F0ECE6] cursor-pointer"
+                          >
+                            View payouts
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* PAYOUTS TAB (Full Restaurant Bank Details + Adjustment/Deduction Remark + Delete Payout) */}
         {!inspectedRestaurant && tab === 'payouts' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-xl font-semibold">Restaurant payout settlements ({filteredPayouts.length})</h2>
                 <p className="text-xs text-[#6B655E]">
-                  Inspect full bank, IFSC, UPI, GST &amp; PAN details before settling payouts, or remove wrong records.
+                  Deduct refunds/missing items with remarks, inspect bank details, settle, or remove records.
                 </p>
               </div>
-              <input type="date" value={payoutFilterDate} onChange={(e) => setPayoutFilterDate(e.target.value)} className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs font-mono" />
+              <div className="flex items-center gap-2">
+                <input type="date" value={payoutFilterDate} onChange={(e) => setPayoutFilterDate(e.target.value)} className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs font-mono" />
+                {payoutFilterDate && (
+                  <button
+                    type="button"
+                    onClick={() => setPayoutFilterDate('')}
+                    className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6B655E] hover:text-[#141210] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
             <div className="overflow-x-auto rounded-2xl border border-[#E6E2DC] bg-white">
-              <table className="w-full min-w-[920px] text-left text-xs tabular-nums">
+              <table className="w-full min-w-[1060px] text-left text-xs tabular-nums">
                 <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] text-[#6B655E]">
                   <tr>
-                    <th className="px-5 py-3">Date</th>
-                    <th className="px-5 py-3">Restaurant &amp; Bank</th>
-                    <th className="px-5 py-3 text-right">Gross</th>
-                    <th className="px-5 py-3 text-right">Commission</th>
-                    <th className="px-5 py-3 text-right">Net Payout</th>
-                    <th className="px-5 py-3">Status</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Restaurant &amp; Bank</th>
+                    <th className="px-4 py-3 text-right">Gross</th>
+                    <th className="px-4 py-3 text-right">Commission</th>
+                    <th className="px-4 py-3 text-right">Adjustment</th>
+                    <th className="px-4 py-3">Remark</th>
+                    <th className="px-4 py-3 text-right">Net Payout</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F0ECE6]">
                   {filteredPayouts.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-5 py-10 text-center text-xs text-[#6B655E]">
+                      <td colSpan={9} className="px-5 py-10 text-center text-xs text-[#6B655E]">
                         No payout records found for the selected filter.
                       </td>
                     </tr>
@@ -1941,34 +2551,57 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                     filteredPayouts.map((p) => {
                       const rest = restaurants.find((r) => r.id === p.restaurantId);
                       const last4 = rest?.bankAccountNumber ? `••••${rest.bankAccountNumber.slice(-4)}` : 'No A/C';
+                      const adj = p.adjustmentAmount || 0;
                       return (
                         <tr key={p.id} className="hover:bg-[#FAF9F7]">
-                          <td className="px-5 py-3 font-mono">{p.dateKey}</td>
-                          <td className="px-5 py-3">
+                          <td className="px-4 py-3 font-mono">{p.dateKey}</td>
+                          <td className="px-4 py-3">
                             <p className="font-semibold text-[#141210]">{p.restaurantName}</p>
                             <p className="font-mono text-[11px] text-[#6B655E]">
                               {rest?.bankName || 'Bank missing'} · {last4}
                               {rest?.bankIfsc ? ` · ${rest.bankIfsc}` : ''}
                             </p>
                           </td>
-                          <td className="px-5 py-3 text-right font-mono">₹{p.grossSales.toLocaleString('en-IN')}</td>
-                          <td className="px-5 py-3 text-right font-mono">₹{p.commissionDeducted.toLocaleString('en-IN')}</td>
-                          <td className="px-5 py-3 text-right font-mono font-semibold text-[#15803D]">₹{p.netPayout.toLocaleString('en-IN')}</td>
-                          <td className="px-5 py-3">
+                          <td className="px-4 py-3 text-right font-mono">₹{p.grossSales.toLocaleString('en-IN')}</td>
+                          <td className="px-4 py-3 text-right font-mono">₹{p.commissionDeducted.toLocaleString('en-IN')}</td>
+                          <td
+                            className={`px-4 py-3 text-right font-mono font-semibold ${
+                              adj < 0 ? 'text-[#D92B3A]' : adj > 0 ? 'text-[#15803D]' : 'text-[#847D73]'
+                            }`}
+                          >
+                            {adj < 0
+                              ? `−₹${Math.abs(adj).toLocaleString('en-IN')}`
+                              : adj > 0
+                              ? `+₹${adj.toLocaleString('en-IN')}`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-3 max-w-[180px] text-[11px] text-[#6B655E]">
+                            {p.adjustmentRemark || '—'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold text-[#15803D]">₹{p.netPayout.toLocaleString('en-IN')}</td>
+                          <td className="px-4 py-3">
                             <span className="capitalize font-semibold">{p.status}</span>
                             {p.utrReference && <p className="font-mono text-[10px] text-[#6B655E]">{p.utrReference}</p>}
                           </td>
-                          <td className="px-5 py-3 text-right space-x-2 whitespace-nowrap">
+                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openAdjustModal(p)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#B45309]/40 bg-[#FFFBEB] px-2.5 py-1 font-semibold text-[#B45309] hover:bg-[#FEF3C7] cursor-pointer"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Adjust
+                            </button>
                             <button
                               onClick={() => setPayoutBankModalId(p.id)}
                               className="inline-flex items-center gap-1 rounded-md border border-[#E6E2DC] bg-white px-2.5 py-1 font-semibold text-[#141210] hover:bg-[#F8F7F4] cursor-pointer"
                             >
                               <Building2 className="h-3 w-3 text-[#D92B3A]" />
-                              Bank details
+                              Bank
                             </button>
                             {p.status !== 'settled' && (
-                              <button onClick={() => settlePayout(p.id)} className="rounded-md bg-[#141210] px-3 py-1 font-semibold text-white cursor-pointer">
-                                Mark settled
+                              <button onClick={() => settlePayout(p.id)} className="rounded-md bg-[#141210] px-2.5 py-1 font-semibold text-white cursor-pointer">
+                                Settle
                               </button>
                             )}
                             <button
@@ -1979,14 +2612,133 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                                   onConfirm: () => deletePayout(p.id),
                                 })
                               }
-                              className="inline-flex items-center gap-1 rounded-md border border-[#D92B3A]/30 px-2.5 py-1 font-semibold text-[#D92B3A] hover:bg-[#D92B3A]/10 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md border border-[#D92B3A]/30 px-2 py-1 font-semibold text-[#D92B3A] hover:bg-[#D92B3A]/10 cursor-pointer"
                             >
-                              <Trash2 className="h-3 w-3" /> Delete
+                              <Trash2 className="h-3 w-3" />
                             </button>
                           </td>
                         </tr>
                       );
                     })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* CUSTOMERS DIRECTORY TAB */}
+        {!inspectedRestaurant && tab === 'customers' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 font-display text-xl font-semibold">
+                  <Users className="h-5 w-5 text-[#D92B3A]" />
+                  Customers ({allCustomerRows.length})
+                </h2>
+                <p className="text-xs text-[#6B655E]">
+                  Full details of every customer who signed in or placed an order — name, mobile number, email, delivery addresses, spend, and device lock ID.
+                </p>
+              </div>
+              <input
+                type="search"
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                placeholder="Search name, phone, email, address..."
+                className="w-full max-w-xs rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="overflow-x-auto rounded-2xl border border-[#E6E2DC] bg-white">
+              <table className="w-full min-w-[960px] text-left text-xs tabular-nums">
+                <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] text-[#6B655E]">
+                  <tr>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Phone &amp; Email</th>
+                    <th className="px-4 py-3">Delivery Address(es)</th>
+                    <th className="px-4 py-3 text-right">Orders</th>
+                    <th className="px-4 py-3 text-right">Total Spent</th>
+                    <th className="px-4 py-3">Device ID</th>
+                    <th className="px-4 py-3">Last Active</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F0ECE6]">
+                  {allCustomerRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-5 py-10 text-center text-xs text-[#6B655E]">
+                        No customers found yet. Customers appear here once they login or place an order.
+                      </td>
+                    </tr>
+                  ) : (
+                    allCustomerRows.map((cu) => (
+                      <tr key={cu.id} className="hover:bg-[#FAF9F7] align-top">
+                        <td className="px-4 py-3 font-semibold text-[#141210]">{cu.name}</td>
+                        <td className="px-4 py-3 space-y-1">
+                          {cu.phone ? (
+                            <a
+                              href={`tel:${cu.phone.replace(/\s+/g, '')}`}
+                              className="inline-flex items-center gap-1 font-mono font-semibold text-[#D92B3A] hover:underline"
+                            >
+                              <Phone className="h-3 w-3" />
+                              <span>{cu.phone}</span>
+                            </a>
+                          ) : (
+                            <span className="text-[#847D73]">No phone</span>
+                          )}
+                          <p className="text-[11px] text-[#6B655E]">{cu.email || '—'}</p>
+                        </td>
+                        <td className="px-4 py-3 max-w-[260px] space-y-1 text-[11px] text-[#6B655E]">
+                          {cu.addresses.length === 0
+                            ? '—'
+                            : cu.addresses.slice(0, 3).map((a, idx) => (
+                                <p key={idx} className="leading-snug">
+                                  {a}
+                                </p>
+                              ))}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold">{cu.totalOrders}</td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-[#15803D]">
+                          ₹{cu.totalSpent.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3">
+                          {cu.deviceId && cu.deviceId !== '—' ? (
+                            <button
+                              type="button"
+                              onClick={() => copyText('Device ID', cu.deviceId)}
+                              className="inline-flex items-center gap-1 rounded bg-[#F0ECE6] px-2 py-0.5 font-mono text-[10px] text-[#141210] hover:bg-[#E6E2DC] cursor-pointer"
+                            >
+                              <span>{cu.deviceId.slice(0, 12)}…</span>
+                              <Copy className="h-2.5 w-2.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[#847D73]">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-[#6B655E]">
+                          {cu.lastSeenAt ? cu.lastSeenAt.slice(0, 10) : '—'}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {cu.canDelete ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDelete({
+                                  title: `Delete customer ${cu.name}?`,
+                                  message: 'Removes this customer from the directory. Past order records remain intact.',
+                                  onConfirm: () => deleteCustomer(cu.id),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[#D92B3A]/30 px-2.5 py-1 text-[11px] font-semibold text-[#D92B3A] cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" /> Delete
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-[#847D73]">From order</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -2019,6 +2771,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                         value: 50,
                         maxDiscount: 100,
                         isActive: true,
+                        singleUsePerUser: true,
+                        firstOrderOnly: false,
                       });
                     }}
                     className="text-xs font-medium text-[#6B655E] hover:text-[#141210] cursor-pointer"
@@ -2100,15 +2854,35 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs font-semibold">
-                <input
-                  type="checkbox"
-                  checked={couponForm.isActive}
-                  onChange={(e) => setCouponForm((p) => ({ ...p, isActive: e.target.checked }))}
-                  className="accent-[#15803D]"
-                />
-                Active (usable by customers at checkout)
-              </label>
+              <div className="space-y-2 rounded-xl border border-[#F0ECE6] bg-[#FAF9F7] p-3.5">
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={couponForm.isActive}
+                    onChange={(e) => setCouponForm((p) => ({ ...p, isActive: e.target.checked }))}
+                    className="accent-[#15803D]"
+                  />
+                  Active (usable by customers at checkout)
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={couponForm.singleUsePerUser}
+                    onChange={(e) => setCouponForm((p) => ({ ...p, singleUsePerUser: e.target.checked }))}
+                    className="accent-[#D92B3A]"
+                  />
+                  One-time use per customer / mobile / device
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={couponForm.firstOrderOnly}
+                    onChange={(e) => setCouponForm((p) => ({ ...p, firstOrderOnly: e.target.checked }))}
+                    className="accent-[#D92B3A]"
+                  />
+                  First order only
+                </label>
+              </div>
 
               <button
                 type="submit"
@@ -2150,8 +2924,32 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                         {c.discountType === 'flat' ? `Flat ₹${c.value}` : `${c.value}%`} · Min order ₹
                         {c.minOrder} · Max discount ₹{c.maxDiscount}
                       </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px] font-semibold">
+                        {(c.singleUsePerUser ?? true) && (
+                          <span className="rounded bg-[#FEF2F2] px-2 py-0.5 text-[#D92B3A]">
+                            1-time lock (mobile/device)
+                          </span>
+                        )}
+                        {c.firstOrderOnly && (
+                          <span className="rounded bg-[#FFFBEB] px-2 py-0.5 text-[#B45309]">
+                            First order only
+                          </span>
+                        )}
+                        <span className="text-[#6B655E] font-mono">
+                          Locks recorded: {c.usedByKeys?.length || 0}
+                        </span>
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {(c.usedByKeys?.length || 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => resetCouponUsage(c.id)}
+                          className="rounded-lg border border-[#E6E2DC] px-3 py-1.5 text-xs font-medium text-[#6B655E] hover:text-[#141210] cursor-pointer"
+                        >
+                          Reset usage
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => updateCoupon(c.id, { isActive: !c.isActive })}
@@ -2497,31 +3295,45 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
               </div>
             </div>
 
-            {/* Fees, Tax & Support */}
-            <div className="grid gap-4 border-t border-[#F0ECE6] pt-5 sm:grid-cols-2 lg:grid-cols-4">
+            {/* Order Charges, GST, Free Delivery & Support */}
+            <div className="space-y-4 border-t border-[#F0ECE6] pt-5">
               <div>
-                <label className="text-xs font-semibold">Delivery Fee (₹)</label>
-                <input type="number" value={cms.deliveryFee} onChange={(e) => setCms((p) => ({ ...p, deliveryFee: Number(e.target.value) || 0 }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                <h3 className="font-display text-base font-bold">Order Charges, GST &amp; Free Delivery</h3>
+                <p className="text-xs text-[#6B655E]">
+                  Control exactly what customers pay at checkout. Set any fee or GST to <span className="font-mono font-semibold">0</span> to disable it.
+                </p>
               </div>
-              <div>
-                <label className="text-xs font-semibold">Free Delivery Above (₹)</label>
-                <input type="number" value={cms.freeDeliveryThreshold} onChange={(e) => setCms((p) => ({ ...p, freeDeliveryThreshold: Number(e.target.value) || 0 }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div>
+                  <label className="text-xs font-semibold">Delivery Fee (₹)</label>
+                  <input type="number" min={0} value={cms.deliveryFee} onChange={(e) => setCms((p) => ({ ...p, deliveryFee: Math.max(0, Number(e.target.value) || 0) }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">Free Delivery Above (₹)</label>
+                  <input type="number" min={0} value={cms.freeDeliveryThreshold} onChange={(e) => setCms((p) => ({ ...p, freeDeliveryThreshold: Math.max(0, Number(e.target.value) || 0) }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">Packaging Charge (₹)</label>
+                  <input type="number" min={0} value={cms.packagingFee ?? 0} onChange={(e) => setCms((p) => ({ ...p, packagingFee: Math.max(0, Number(e.target.value) || 0) }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">GST / Tax (%)</label>
+                  <input type="number" min={0} max={28} step={0.5} value={cms.taxPercent} onChange={(e) => setCms((p) => ({ ...p, taxPercent: Math.max(0, Number(e.target.value) || 0) }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">Default Commission (%)</label>
+                  <input type="number" min={0} max={60} value={cms.defaultCommissionRate} onChange={(e) => setCms((p) => ({ ...p, defaultCommissionRate: Math.max(0, Number(e.target.value) || 0) }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
               </div>
-              <div>
-                <label className="text-xs font-semibold">GST / Tax (%)</label>
-                <input type="number" value={cms.taxPercent} onChange={(e) => setCms((p) => ({ ...p, taxPercent: Number(e.target.value) || 0 }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
-              </div>
-              <div>
-                <label className="text-xs font-semibold">Default Commission (%)</label>
-                <input type="number" value={cms.defaultCommissionRate} onChange={(e) => setCms((p) => ({ ...p, defaultCommissionRate: Number(e.target.value) || 0 }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="text-xs font-semibold">Support Phone</label>
-                <input type="text" value={cms.supportPhone} onChange={(e) => setCms((p) => ({ ...p, supportPhone: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="text-xs font-semibold">Support Email</label>
-                <input type="email" value={cms.supportEmail} onChange={(e) => setCms((p) => ({ ...p, supportEmail: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm" />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-semibold">Support Phone</label>
+                  <input type="text" value={cms.supportPhone} onChange={(e) => setCms((p) => ({ ...p, supportPhone: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">Support Email</label>
+                  <input type="email" value={cms.supportEmail} onChange={(e) => setCms((p) => ({ ...p, supportEmail: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm" />
+                </div>
               </div>
             </div>
 
@@ -3379,12 +4191,22 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold">Email</label>
+                  <label className="text-xs font-semibold">Login ID (Email)</label>
                   <input
                     type="email"
                     value={restForm.ownerEmail}
                     onChange={(e) => setRestForm((p) => ({ ...p, ownerEmail: e.target.value }))}
                     className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">Partner Login Password</label>
+                  <input
+                    type="text"
+                    value={restForm.password}
+                    onChange={(e) => setRestForm((p) => ({ ...p, password: e.target.value }))}
+                    placeholder="Set or view password"
+                    className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 font-mono text-sm"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -3646,6 +4468,234 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
           </form>
         </div>
       )}
+
+      {/* Issue Customer Refund & Auto-Deduct from Restaurant Payout Modal */}
+      {refundModalComplaint && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setRefundError('');
+              const res = issueComplaintRefund(
+                refundModalComplaint.id,
+                Number(refundForm.amount) || 0,
+                refundForm.reason
+              );
+              if (!res.ok) {
+                setRefundError(res.error || 'Could not process refund.');
+                return;
+              }
+              setRefundModalComplaint(null);
+            }}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-bold">Issue Refund &amp; Auto-Deduct</h3>
+                <p className="text-xs text-[#6B655E]">
+                  {refundModalComplaint.restaurantName} · {refundModalComplaint.customerName}
+                  {refundModalComplaint.orderNumber ? ` (${refundModalComplaint.orderNumber})` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRefundModalComplaint(null)}
+                className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[#F0ECE6] bg-[#FAF9F7] p-3 text-xs space-y-1">
+              <p className="font-semibold text-[#D92B3A]">{refundModalComplaint.category}</p>
+              <p className="text-[#141210]">{refundModalComplaint.description}</p>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold">Refund Amount (₹) *</label>
+              <input
+                type="number"
+                required
+                min={1}
+                value={refundForm.amount}
+                onChange={(e) => {
+                  setRefundForm((p) => ({ ...p, amount: e.target.value }));
+                  setRefundError('');
+                }}
+                placeholder="e.g. 120"
+                className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold">Reason / Remark (shown to restaurant) *</label>
+              <textarea
+                rows={2}
+                required
+                value={refundForm.reason}
+                onChange={(e) => setRefundForm((p) => ({ ...p, reason: e.target.value }))}
+                placeholder="e.g. Missing item in order, refunded to customer"
+                className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+              />
+            </div>
+
+            {Number(refundForm.amount) > 0 && (
+              <p className="rounded-lg border border-[#D92B3A]/20 bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#D92B3A]">
+                −₹{Math.round(Number(refundForm.amount))} will be automatically deducted from {refundModalComplaint.restaurantName}&apos;s pending payout and shown on both dashboards.
+              </p>
+            )}
+
+            {refundError && (
+              <p className="rounded-lg bg-[#D92B3A]/10 px-3 py-2 text-xs font-semibold text-[#D92B3A]">
+                {refundError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRefundModalComplaint(null)}
+                className="rounded-lg border border-[#E6E2DC] px-4 py-2 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#D92B3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B91E2C] cursor-pointer"
+              >
+                Confirm Refund &amp; Deduct
+                {Number(refundForm.amount) > 0 ? ` ₹${Math.round(Number(refundForm.amount))}` : ''}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Payout Adjustment / Refund Deduction Modal */}
+      {adjustModalPayout && (() => {
+        const rawAmt = Math.max(0, Math.round(Number(adjustForm.amount) || 0));
+        const signedAdj = adjustForm.type === 'deduct' ? -rawAmt : rawAmt;
+        const previewNet = Math.max(
+          0,
+          adjustModalPayout.grossSales - adjustModalPayout.commissionDeducted + signedAdj
+        );
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+            <form
+              onSubmit={handleSaveAdjustment}
+              className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-[#F0ECE6] pb-3">
+                <div>
+                  <h3 className="font-display text-lg font-bold text-[#141210]">
+                    Adjust Payout · {adjustModalPayout.restaurantName}
+                  </h3>
+                  <p className="text-xs text-[#6B655E] font-mono">{adjustModalPayout.dateKey}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAdjustModalPayout(null)}
+                  className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex gap-1 rounded-lg bg-[#F4F1EC] p-1">
+                <button
+                  type="button"
+                  onClick={() => setAdjustForm((f) => ({ ...f, type: 'deduct' }))}
+                  className={`flex-1 rounded-md py-2 text-xs font-semibold cursor-pointer ${
+                    adjustForm.type === 'deduct'
+                      ? 'bg-[#D92B3A] text-white shadow-sm'
+                      : 'text-[#6B655E]'
+                  }`}
+                >
+                  Deduct (Refund / Missing Item)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdjustForm((f) => ({ ...f, type: 'credit' }))}
+                  className={`flex-1 rounded-md py-2 text-xs font-semibold cursor-pointer ${
+                    adjustForm.type === 'credit'
+                      ? 'bg-[#15803D] text-white shadow-sm'
+                      : 'text-[#6B655E]'
+                  }`}
+                >
+                  Add Credit (+ Bonus)
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-[#141210]">Adjustment Amount (₹)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={adjustForm.amount}
+                    onChange={(e) => setAdjustForm((f) => ({ ...f, amount: e.target.value }))}
+                    placeholder="e.g. 150"
+                    className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono focus:border-[#D92B3A] focus:outline-none"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-[#141210]">Remark / Reason *</span>
+                  <textarea
+                    rows={3}
+                    required={rawAmt > 0}
+                    value={adjustForm.remark}
+                    onChange={(e) => setAdjustForm((f) => ({ ...f, remark: e.target.value }))}
+                    placeholder="e.g. Refund given to customer for missing item on Order ZHG-7716"
+                    className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm focus:border-[#D92B3A] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1.5 rounded-xl bg-[#F8F7F4] p-3.5 text-xs tabular-nums">
+                <div className="flex justify-between text-[#6B655E]">
+                  <span>Gross Sales</span>
+                  <span className="font-mono">₹{adjustModalPayout.grossSales.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="flex justify-between text-[#6B655E]">
+                  <span>Commission</span>
+                  <span className="font-mono">−₹{adjustModalPayout.commissionDeducted.toLocaleString('en-IN')}</span>
+                </div>
+                <div
+                  className={`flex justify-between font-semibold ${
+                    signedAdj < 0 ? 'text-[#D92B3A]' : signedAdj > 0 ? 'text-[#15803D]' : 'text-[#6B655E]'
+                  }`}
+                >
+                  <span>Adjustment</span>
+                  <span className="font-mono">
+                    {signedAdj < 0 ? `−₹${Math.abs(signedAdj)}` : signedAdj > 0 ? `+₹${signedAdj}` : '₹0'}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t border-[#E6E2DC] pt-1.5 text-sm font-bold text-[#141210]">
+                  <span>New Net Payout</span>
+                  <span className="font-mono text-[#15803D]">₹{previewNet.toLocaleString('en-IN')}</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-[#F0ECE6] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setAdjustModalPayout(null)}
+                  className="rounded-lg border border-[#E6E2DC] px-4 py-2 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#141210] px-5 py-2 text-xs font-semibold text-white hover:bg-[#2B2723] cursor-pointer"
+                >
+                  Apply Adjustment
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Delete Confirmation Modal (no window.confirm) */}
       {confirmDelete && (

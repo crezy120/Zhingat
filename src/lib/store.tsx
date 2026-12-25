@@ -24,6 +24,7 @@ import type {
   ComplaintCategory,
   ComplaintStatus,
   Coupon,
+  CustomerRecord,
   InspirationItem,
   MenuAddon,
   MenuItem,
@@ -42,7 +43,43 @@ const STORAGE_KEY = 'zhingat_platform_state_v2';
 const SESSION_KEY = 'zhingat_auth_session_v2';
 const CART_KEY = 'zhingat_cart_v2';
 const FAVORITES_KEY = 'zhingat_favorites_v2';
+const DEVICE_KEY = 'zhingat_device_id';
 const CHANNEL_NAME = 'zhingat_realtime_bus_v2';
+
+function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_KEY);
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `dev-${crypto.randomUUID()}`
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(DEVICE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev-session-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+function normalizePhoneDigits(phone?: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeEmail(email?: string): string {
+  return (email || '').trim().toLowerCase();
+}
+
+function buildIdentityKeys(input: { deviceId?: string; phone?: string; email?: string }): string[] {
+  const keys = new Set<string>();
+  if (input.deviceId) keys.add(`dev:${input.deviceId}`);
+  const ph = normalizePhoneDigits(input.phone);
+  if (ph.length >= 6) keys.add(`ph:${ph}`);
+  const em = normalizeEmail(input.email);
+  if (em) keys.add(`em:${em}`);
+  return Array.from(keys);
+}
 
 interface PersistedData {
   restaurants: Restaurant[];
@@ -51,6 +88,7 @@ interface PersistedData {
   payouts: PayoutSettlement[];
   notifications: AppNotification[];
   addresses: SavedAddress[];
+  customers: CustomerRecord[];
   reviews: Review[];
   complaints: Complaint[];
   coupons: Coupon[];
@@ -87,9 +125,17 @@ interface RegisterRestaurantInput {
   address: string;
   city: string;
   fssaiLicense: string;
+  fssaiDocUrl?: string;
+  fssaiDocName?: string;
   gstNumber?: string;
   panNumber?: string;
+  panDocUrl?: string;
+  panDocName?: string;
+  aadhaarNumber?: string;
+  aadhaarDocUrl?: string;
+  aadhaarDocName?: string;
   bankAccountHolder?: string;
+  bankNameVerified?: boolean;
   bankName?: string;
   bankAccountNumber?: string;
   bankIfsc?: string;
@@ -123,12 +169,14 @@ interface ZhingatContextValue {
   payouts: PayoutSettlement[];
   notifications: AppNotification[];
   addresses: SavedAddress[];
+  customers: CustomerRecord[];
   reviews: Review[];
   complaints: Complaint[];
   coupons: Coupon[];
   inspirationItems: InspirationItem[];
   adminEmail: string;
   storeConfig: StoreConfig;
+  deviceId: string;
   favorites: string[];
   cart: CartItem[];
   session: AuthSession | null;
@@ -140,6 +188,11 @@ interface ZhingatContextValue {
   clearCart: () => void;
 
   // Customer actions
+  validateCoupon: (
+    code: string,
+    subtotal: number,
+    overrides?: { phone?: string; email?: string }
+  ) => { ok: boolean; coupon?: Coupon; error?: string };
   placeOrder: (input: PlaceOrderInput) => Order | null;
   toggleFavorite: (restaurantId: string) => void;
   addAddress: (addr: Omit<SavedAddress, 'id'>) => void;
@@ -175,6 +228,7 @@ interface ZhingatContextValue {
   triggerPrepDelayAlert: (orderId: string) => void;
   replyToReview: (reviewId: string, reply: string) => void;
   updateComplaintStatus: (complaintId: string, status: ComplaintStatus, resolutionNote?: string) => void;
+  issueComplaintRefund: (complaintId: string, refundAmount: number, reason: string) => { ok: boolean; error?: string };
 
   // Admin actions (Full A-to-Z + Delete Anything)
   approveRestaurant: (restaurantId: string) => void;
@@ -186,10 +240,13 @@ interface ZhingatContextValue {
   deleteReview: (reviewId: string) => void;
   deleteComplaint: (complaintId: string) => void;
   deletePayout: (payoutId: string) => void;
+  deleteCustomer: (customerId: string) => void;
+  adjustPayout: (payoutId: string, adjustmentAmount: number, remark: string) => void;
   settlePayout: (payoutId: string) => void;
   updateStoreConfig: (patch: Partial<StoreConfig>) => void;
   addCoupon: (coupon: Omit<Coupon, 'id'>) => void;
   updateCoupon: (id: string, patch: Partial<Coupon>) => void;
+  resetCouponUsage: (id: string) => void;
   deleteCoupon: (id: string) => void;
   addInspirationItem: (item: Omit<InspirationItem, 'id'>) => void;
   updateInspirationItem: (id: string, patch: Partial<InspirationItem>) => void;
@@ -216,6 +273,7 @@ const defaultData: PersistedData = {
   payouts: SEED_PAYOUTS,
   notifications: SEED_NOTIFICATIONS,
   addresses: SEED_ADDRESSES,
+  customers: [],
   reviews: SEED_REVIEWS,
   complaints: SEED_COMPLAINTS,
   coupons: COUPONS,
@@ -254,9 +312,15 @@ function loadState(): PersistedData {
       payouts: parsed.payouts ? parsed.payouts : defaultData.payouts,
       notifications: parsed.notifications ? parsed.notifications : defaultData.notifications,
       addresses: parsed.addresses?.length ? parsed.addresses : defaultData.addresses,
+      customers: Array.isArray(parsed.customers) ? parsed.customers : [],
       reviews: parsed.reviews ? parsed.reviews : defaultData.reviews,
       complaints: parsed.complaints ? parsed.complaints : defaultData.complaints,
-      coupons: parsed.coupons?.length ? parsed.coupons : defaultData.coupons,
+      coupons: (parsed.coupons?.length ? parsed.coupons : defaultData.coupons).map((c) => ({
+        ...c,
+        singleUsePerUser: c.singleUsePerUser ?? true,
+        firstOrderOnly: c.firstOrderOnly ?? c.code.toUpperCase() === 'FIRST100',
+        usedByKeys: Array.isArray(c.usedByKeys) ? c.usedByKeys : [],
+      })),
       inspirationItems: parsed.inspirationItems?.length
         ? parsed.inspirationItems
         : defaultData.inspirationItems,
@@ -327,6 +391,7 @@ const ZhingatContext = createContext<ZhingatContextValue | null>(null);
 
 export function ZhingatProvider({ children }: { children: React.ReactNode }) {
   const [data, setData] = useState<PersistedData>(() => loadState());
+  const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [cart, setCart] = useState<CartItem[]>(() => loadJson<CartItem[]>(CART_KEY, []));
   const [favorites, setFavorites] = useState<string[]>(() => loadJson<string[]>(FAVORITES_KEY, ['rest-1']));
   const [session, setSession] = useState<AuthSession | null>(() => loadJson<AuthSession | null>(SESSION_KEY, null));
@@ -478,10 +543,86 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
 
   const clearCart = useCallback(() => setCart([]), []);
 
+  const validateCoupon = useCallback(
+    (
+      code: string,
+      subtotal: number,
+      overrides?: { phone?: string; email?: string }
+    ): { ok: boolean; coupon?: Coupon; error?: string } => {
+      const clean = code.trim().toUpperCase();
+      if (!clean) return { ok: false, error: 'Enter a coupon code.' };
+      const coupon = data.coupons.find((c) => c.code.toUpperCase() === clean && c.isActive);
+      if (!coupon) {
+        return { ok: false, error: `Coupon "${clean}" is invalid or inactive.` };
+      }
+      if (subtotal < coupon.minOrder) {
+        return { ok: false, error: `Add ₹${coupon.minOrder - subtotal} more to use ${coupon.code}.` };
+      }
+
+      const phone = overrides?.phone ?? (session?.role === 'customer' ? session.phone : undefined);
+      const email = overrides?.email ?? (session?.role === 'customer' ? session.email : undefined);
+      const identityKeys = buildIdentityKeys({ deviceId, phone, email });
+      const phoneNorm = normalizePhoneDigits(phone);
+      const emailNorm = normalizeEmail(email);
+
+      if (coupon.singleUsePerUser) {
+        const usedKeys = coupon.usedByKeys || [];
+        const usedByLock = identityKeys.some((k) => usedKeys.includes(k));
+        const usedInOrders = data.orders.some((o) => {
+          if (o.status === 'cancelled' || o.couponCode?.toUpperCase() !== coupon.code.toUpperCase()) return false;
+          if (o.deviceId && o.deviceId === deviceId) return true;
+          if (phoneNorm.length >= 6 && normalizePhoneDigits(o.customerPhone) === phoneNorm) return true;
+          if (emailNorm && normalizeEmail(o.customerEmail || o.customerId) === emailNorm) return true;
+          return false;
+        });
+        if (usedByLock || usedInOrders) {
+          return {
+            ok: false,
+            error: `${coupon.code} can only be used once per customer, mobile number, or device.`,
+          };
+        }
+      }
+
+      if (coupon.firstOrderOnly) {
+        const hasPreviousOrder = data.orders.some((o) => {
+          if (o.status === 'cancelled') return false;
+          if (o.deviceId && o.deviceId === deviceId) return true;
+          if (phoneNorm.length >= 6 && normalizePhoneDigits(o.customerPhone) === phoneNorm) return true;
+          if (emailNorm && normalizeEmail(o.customerEmail || o.customerId) === emailNorm) return true;
+          return false;
+        });
+        if (hasPreviousOrder) {
+          return {
+            ok: false,
+            error: `${coupon.code} is valid only on your first order.`,
+          };
+        }
+      }
+
+      return { ok: true, coupon };
+    },
+    [data.coupons, data.orders, deviceId, session]
+  );
+
   // Place Order
   const placeOrder = useCallback(
     (input: PlaceOrderInput): Order | null => {
       if (cart.length === 0) return null;
+      if (session?.role !== 'customer') {
+        pushToast('Login required', 'Please login with your name, email & mobile number to order.', 'alert');
+        return null;
+      }
+      if (!input.paymentMethod) {
+        pushToast('Select payment method', 'Please choose Cash on Delivery or Online payment.', 'alert');
+        return null;
+      }
+      const cleanName = (input.customerName || session.name || '').trim();
+      const cleanPhone = (input.customerPhone || session.phone || '').trim();
+      if (!cleanName || normalizePhoneDigits(cleanPhone).length < 6) {
+        pushToast('Details required', 'Please enter a valid name and mobile number.', 'alert');
+        return null;
+      }
+
       const restaurantId = cart[0].restaurantId;
       const rest = data.restaurants.find((r) => r.id === restaurantId);
       if (!rest) return null;
@@ -490,20 +631,48 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
         const addonsTotal = c.selectedAddons.reduce((s, a) => s + a.price, 0);
         return sum + (c.menuItem.price + addonsTotal) * c.quantity;
       }, 0);
+
+      let verifiedCoupon: Coupon | undefined;
+      let verifiedDiscount = 0;
+      if (input.couponCode) {
+        const check = validateCoupon(input.couponCode, subtotal, {
+          phone: cleanPhone,
+          email: session.email,
+        });
+        if (!check.ok || !check.coupon) {
+          pushToast('Coupon not valid', check.error || 'Could not apply coupon.', 'alert');
+          return null;
+        }
+        verifiedCoupon = check.coupon;
+        const raw =
+          verifiedCoupon.discountType === 'flat'
+            ? verifiedCoupon.value
+            : Math.round((subtotal * verifiedCoupon.value) / 100);
+        verifiedDiscount = Math.min(raw, verifiedCoupon.maxDiscount);
+      }
+
+      const packagingFee = Math.max(0, Math.round(Number(data.storeConfig.packagingFee) || 0));
       const taxAmount = Math.round((subtotal * data.storeConfig.taxPercent) / 100);
-      const totalAmount = Math.max(0, subtotal + input.deliveryFee + taxAmount - input.discountAmount);
+      const totalAmount = Math.max(0, subtotal + input.deliveryFee + packagingFee + taxAmount - verifiedDiscount);
       const commissionAmount = Math.round((subtotal * rest.commissionRate) / 100);
       const restaurantPayout = subtotal - commissionAmount;
       const orderNum = `ZHG-${Math.floor(4900 + Math.random() * 4900)}`;
       const todayKey = formatDateKey(0);
       const nowIso = new Date().toISOString();
+      const identityKeys = buildIdentityKeys({
+        deviceId,
+        phone: cleanPhone,
+        email: session.email,
+      });
 
       const newOrder: Order = {
         id: `ord-${Date.now()}`,
         orderNumber: orderNum,
-        customerId: session?.role === 'customer' ? session.email : 'guest',
-        customerName: input.customerName.trim() || 'Guest Customer',
-        customerPhone: input.customerPhone.trim() || '+91 98200 00000',
+        customerId: session.email,
+        customerEmail: session.email,
+        customerName: cleanName,
+        customerPhone: cleanPhone,
+        deviceId,
         restaurantId: rest.id,
         restaurantName: rest.name,
         restaurantPhone: rest.ownerPhone,
@@ -525,9 +694,10 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
         }),
         subtotal,
         deliveryFee: input.deliveryFee,
+        packagingFee,
         taxAmount,
-        discountAmount: input.discountAmount,
-        couponCode: input.couponCode,
+        discountAmount: verifiedDiscount,
+        couponCode: verifiedCoupon?.code,
         totalAmount,
         commissionAmount,
         restaurantPayout,
@@ -574,6 +744,66 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
               ...prev.payouts,
             ];
 
+        const nextCoupons = verifiedCoupon
+          ? prev.coupons.map((c) =>
+              c.id === verifiedCoupon!.id
+                ? {
+                    ...c,
+                    usedByKeys: Array.from(new Set([...(c.usedByKeys || []), ...identityKeys])),
+                  }
+                : c
+            )
+          : prev.coupons;
+
+        const cleanEmail = normalizeEmail(session.email);
+        const cleanPhoneNorm = normalizePhoneDigits(cleanPhone);
+        const existingCust = prev.customers.find(
+          (cu) =>
+            normalizeEmail(cu.email) === cleanEmail ||
+            (cleanPhoneNorm.length >= 6 && normalizePhoneDigits(cu.phone) === cleanPhoneNorm)
+        );
+        const parsedAddr: SavedAddress = {
+          id: `addr-ord-${Date.now()}`,
+          label: 'Other',
+          line1: input.deliveryAddress,
+          area: '',
+          city: '',
+          pincode: '',
+        };
+        const nextCustomers: CustomerRecord[] = existingCust
+          ? prev.customers.map((cu) => {
+              if (cu.id !== existingCust.id) return cu;
+              const addrExists = cu.addresses.some(
+                (a) => `${a.line1}, ${a.area}, ${a.city} - ${a.pincode}` === input.deliveryAddress || a.line1 === input.deliveryAddress
+              );
+              return {
+                ...cu,
+                name: cleanName,
+                email: cleanEmail || cu.email,
+                phone: cleanPhone,
+                deviceId,
+                addresses: addrExists ? cu.addresses : [parsedAddr, ...cu.addresses],
+                totalOrders: cu.totalOrders + 1,
+                totalSpent: cu.totalSpent + totalAmount,
+                lastSeenAt: nowIso,
+              };
+            })
+          : [
+              {
+                id: `cust-${Date.now()}`,
+                name: cleanName,
+                email: cleanEmail,
+                phone: cleanPhone,
+                addresses: [parsedAddr],
+                deviceId,
+                totalOrders: 1,
+                totalSpent: totalAmount,
+                createdAt: nowIso,
+                lastSeenAt: nowIso,
+              },
+              ...prev.customers,
+            ];
+
         const restNotif: AppNotification = {
           id: `notif-${Date.now()}-r`,
           recipientRole: 'restaurant',
@@ -589,6 +819,8 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           orders: [newOrder, ...prev.orders],
           payouts: nextPayouts,
+          coupons: nextCoupons,
+          customers: nextCustomers,
           notifications: [restNotif, ...prev.notifications],
         };
       });
@@ -597,7 +829,17 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
       pushToast(`Order ${orderNum} Placed`, `${rest.name} has been notified.`, 'success');
       return newOrder;
     },
-    [cart, data.restaurants, data.storeConfig.taxPercent, mutateData, pushToast, session]
+    [
+      cart,
+      data.restaurants,
+      data.storeConfig.packagingFee,
+      data.storeConfig.taxPercent,
+      deviceId,
+      mutateData,
+      pushToast,
+      session,
+      validateCoupon,
+    ]
   );
 
   // Reviews & Complaints
@@ -698,7 +940,7 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
           ...prev.notifications,
         ],
       }));
-      pushToast('Complaint submitted', 'Our team and restaurant have been notified.', 'alert');
+      pushToast('Complaint sent to Zhingat', 'Shared with both Zhingat Admin and the restaurant.', 'alert');
     },
     [mutateData, pushToast]
   );
@@ -723,6 +965,134 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     [mutateData, pushToast]
   );
 
+  const issueComplaintRefund = useCallback(
+    (complaintId: string, refundAmount: number, reason: string): { ok: boolean; error?: string } => {
+      const target = data.complaints.find((c) => c.id === complaintId);
+      if (!target) return { ok: false, error: 'Complaint not found.' };
+      if (!target.restaurantId) {
+        return { ok: false, error: 'This complaint is not linked to a specific restaurant.' };
+      }
+      if (target.refundDeducted) {
+        return { ok: false, error: 'Refund has already been deducted from payout for this complaint.' };
+      }
+      const cleanAmt = Math.round(Number(refundAmount) || 0);
+      if (cleanAmt <= 0) {
+        return { ok: false, error: 'Enter a valid refund amount greater than ₹0.' };
+      }
+      const cleanReason = reason.trim() || `${target.category} refund`;
+      const nowIso = new Date().toISOString();
+      const matchedOrder = target.orderId
+        ? data.orders.find((o) => o.id === target.orderId)
+        : target.orderNumber
+        ? data.orders.find((o) => o.orderNumber === target.orderNumber)
+        : undefined;
+      const targetDateKey = matchedOrder?.dateKey || formatDateKey(0);
+      const rest = data.restaurants.find((r) => r.id === target.restaurantId);
+      const restName = target.restaurantName || rest?.name || 'Restaurant';
+      const refundRemark = `Refund to ${target.customerName}${target.orderNumber ? ` (${target.orderNumber})` : ''}: ${cleanReason}`;
+
+      let usedPayoutId = '';
+
+      mutateData((prev) => {
+        const restPayouts = prev.payouts.filter((p) => p.restaurantId === target.restaurantId);
+        // Prefer pending payout for that order date, otherwise latest pending payout, else create one for today
+        const pendingSameDate = restPayouts.find(
+          (p) => p.dateKey === targetDateKey && p.status !== 'settled'
+        );
+        const latestPending = restPayouts
+          .filter((p) => p.status !== 'settled')
+          .sort((a, b) => b.dateKey.localeCompare(a.dateKey))[0];
+        const chosenPayout = pendingSameDate || latestPending;
+
+        let nextPayouts: PayoutSettlement[];
+        if (chosenPayout) {
+          usedPayoutId = chosenPayout.id;
+          nextPayouts = prev.payouts.map((p) => {
+            if (p.id !== chosenPayout.id) return p;
+            const nextAdj = (p.adjustmentAmount || 0) - cleanAmt;
+            const nextRemark = p.adjustmentRemark
+              ? `${p.adjustmentRemark} | ${refundRemark}`
+              : refundRemark;
+            return {
+              ...p,
+              adjustmentAmount: nextAdj,
+              adjustmentRemark: nextRemark,
+              adjustedAt: nowIso,
+              netPayout: Math.max(0, p.grossSales - p.commissionDeducted + nextAdj),
+            };
+          });
+        } else {
+          usedPayoutId = `pay-ref-${Date.now()}`;
+          const newPayout: PayoutSettlement = {
+            id: usedPayoutId,
+            restaurantId: target.restaurantId!,
+            restaurantName: restName,
+            dateKey: formatDateKey(0),
+            orderCount: 0,
+            grossSales: 0,
+            commissionDeducted: 0,
+            adjustmentAmount: -cleanAmt,
+            adjustmentRemark: refundRemark,
+            adjustedAt: nowIso,
+            netPayout: 0,
+            status: 'pending',
+          };
+          nextPayouts = [newPayout, ...prev.payouts];
+        }
+
+        const resolutionLine = `Refund of ₹${cleanAmt} issued to ${target.customerName} & auto-deducted from payout (${cleanReason}).`;
+
+        return {
+          ...prev,
+          payouts: nextPayouts,
+          complaints: prev.complaints.map((c) =>
+            c.id === complaintId
+              ? {
+                  ...c,
+                  status: 'resolved',
+                  resolutionNote: resolutionLine,
+                  refundAmount: cleanAmt,
+                  refundReason: cleanReason,
+                  refundDeducted: true,
+                  refundPayoutId: usedPayoutId,
+                  refundedAt: nowIso,
+                  updatedAt: nowIso,
+                }
+              : c
+          ),
+          notifications: [
+            {
+              id: `notif-${Date.now()}-ref-r`,
+              recipientRole: 'restaurant',
+              restaurantId: target.restaurantId,
+              title: `Refund Deducted (−₹${cleanAmt})${target.orderNumber ? ` · ${target.orderNumber}` : ''}`,
+              message: `${refundRemark}. This amount has been automatically adjusted from your payout.`,
+              isRead: false,
+              createdAt: nowIso,
+            },
+            {
+              id: `notif-${Date.now()}-ref-a`,
+              recipientRole: 'admin',
+              title: `Refund Auto-Deducted · ${restName}`,
+              message: `−₹${cleanAmt} deducted from payout for ${target.customerName} (${cleanReason}).`,
+              isRead: false,
+              createdAt: nowIso,
+            },
+            ...prev.notifications,
+          ],
+        };
+      });
+
+      pushToast(
+        `₹${cleanAmt} Refund Deducted`,
+        `Auto-deducted from ${restName}'s payout with remark.`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [data.complaints, data.orders, data.payouts, data.restaurants, mutateData, pushToast]
+  );
+
   // Favorites & Addresses
   const toggleFavorite = useCallback((restaurantId: string) => {
     setFavorites((prev) =>
@@ -732,13 +1102,26 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
 
   const addAddress = useCallback(
     (addr: Omit<SavedAddress, 'id'>) => {
+      const created: SavedAddress = { ...addr, id: `addr-${Date.now()}` };
       mutateData((prev) => ({
         ...prev,
-        addresses: [{ ...addr, id: `addr-${Date.now()}` }, ...prev.addresses],
+        addresses: [created, ...prev.addresses],
+        customers:
+          session?.role === 'customer'
+            ? prev.customers.map((cu) =>
+                normalizeEmail(cu.email) === normalizeEmail(session.email)
+                  ? {
+                      ...cu,
+                      addresses: [created, ...cu.addresses],
+                      lastSeenAt: new Date().toISOString(),
+                    }
+                  : cu
+              )
+            : prev.customers,
       }));
       pushToast('Address saved', `${addr.label} address added.`, 'success');
     },
-    [mutateData, pushToast]
+    [mutateData, pushToast, session]
   );
 
   const removeAddress = useCallback(
@@ -766,9 +1149,17 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
         address: input.address.trim(),
         city: input.city.trim(),
         fssaiLicense: input.fssaiLicense.trim(),
+        fssaiDocUrl: input.fssaiDocUrl || undefined,
+        fssaiDocName: input.fssaiDocName || undefined,
         gstNumber: input.gstNumber?.trim() || undefined,
-        panNumber: input.panNumber?.trim() || undefined,
+        panNumber: input.panNumber?.trim().toUpperCase() || undefined,
+        panDocUrl: input.panDocUrl || undefined,
+        panDocName: input.panDocName || undefined,
+        aadhaarNumber: input.aadhaarNumber?.replace(/\s+/g, '') || undefined,
+        aadhaarDocUrl: input.aadhaarDocUrl || undefined,
+        aadhaarDocName: input.aadhaarDocName || undefined,
         bankAccountHolder: input.bankAccountHolder?.trim() || undefined,
+        bankNameVerified: Boolean(input.bankNameVerified),
         bankName: input.bankName?.trim() || undefined,
         bankAccountNumber: input.bankAccountNumber?.trim() || undefined,
         bankIfsc: input.bankIfsc?.trim().toUpperCase() || undefined,
@@ -1242,6 +1633,58 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     [mutateData, pushToast]
   );
 
+  const deleteCustomer = useCallback(
+    (customerId: string) => {
+      mutateData((prev) => ({
+        ...prev,
+        customers: prev.customers.filter((c) => c.id !== customerId),
+      }));
+      pushToast('Customer deleted', 'Customer record removed from Admin directory.', 'default');
+    },
+    [mutateData, pushToast]
+  );
+
+  const adjustPayout = useCallback(
+    (payoutId: string, adjustmentAmount: number, remark: string) => {
+      const target = data.payouts.find((p) => p.id === payoutId);
+      if (!target) return;
+      const cleanAdj = Math.round(Number(adjustmentAmount) || 0);
+      const cleanRemark = remark.trim() || (cleanAdj < 0 ? 'Deduction by Zhingat Admin' : 'Adjustment by Zhingat Admin');
+      const nowIso = new Date().toISOString();
+      const nextNet = Math.max(0, target.grossSales - target.commissionDeducted + cleanAdj);
+      const label = cleanAdj < 0 ? `−₹${Math.abs(cleanAdj)}` : cleanAdj > 0 ? `+₹${cleanAdj}` : '₹0';
+
+      mutateData((prev) => ({
+        ...prev,
+        payouts: prev.payouts.map((p) =>
+          p.id === payoutId
+            ? {
+                ...p,
+                adjustmentAmount: cleanAdj,
+                adjustmentRemark: cleanAdj === 0 ? undefined : cleanRemark,
+                adjustedAt: nowIso,
+                netPayout: Math.max(0, p.grossSales - p.commissionDeducted + cleanAdj),
+              }
+            : p
+        ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-adj`,
+            recipientRole: 'restaurant',
+            restaurantId: target.restaurantId,
+            title: `Payout Adjusted (${label}) · ${target.dateKey}`,
+            message: `${cleanRemark} — Updated net payout: ₹${nextNet.toLocaleString('en-IN')}.`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast('Payout adjusted', `${label} saved with remark. Restaurant notified.`, 'success');
+    },
+    [data.payouts, mutateData, pushToast]
+  );
+
   const settlePayout = useCallback(
     (payoutId: string) => {
       const utr = `ZHG${Date.now().toString().slice(-10)}`;
@@ -1275,7 +1718,17 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
       if (!cleanCode) return;
       mutateData((prev) => ({
         ...prev,
-        coupons: [{ ...coupon, id: `cpn-${Date.now()}`, code: cleanCode }, ...prev.coupons],
+        coupons: [
+          {
+            ...coupon,
+            id: `cpn-${Date.now()}`,
+            code: cleanCode,
+            singleUsePerUser: coupon.singleUsePerUser ?? true,
+            firstOrderOnly: coupon.firstOrderOnly ?? false,
+            usedByKeys: [],
+          },
+          ...prev.coupons,
+        ],
       }));
       pushToast('Coupon created', `Code ${cleanCode} is now active.`, 'success');
     },
@@ -1293,6 +1746,17 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
       pushToast('Coupon updated', 'Coupon changes are live.', 'success');
+    },
+    [mutateData, pushToast]
+  );
+
+  const resetCouponUsage = useCallback(
+    (id: string) => {
+      mutateData((prev) => ({
+        ...prev,
+        coupons: prev.coupons.map((c) => (c.id === id ? { ...c, usedByKeys: [] } : c)),
+      }));
+      pushToast('Usage reset', 'Customers can now redeem this coupon again.', 'success');
     },
     [mutateData, pushToast]
   );
@@ -1386,10 +1850,56 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
 
   const loginCustomer = useCallback(
     (name: string, email: string, phone: string) => {
-      setSession({ role: 'customer', name: name.trim(), email: email.trim().toLowerCase(), phone: phone.trim() });
-      pushToast(`Welcome, ${name.trim()}`, 'Signed in to your account.', 'success');
+      const cleanName = name.trim();
+      const cleanEmail = normalizeEmail(email);
+      const cleanPhone = phone.trim();
+      const phoneNorm = normalizePhoneDigits(cleanPhone);
+      const nowIso = new Date().toISOString();
+
+      setSession({ role: 'customer', name: cleanName, email: cleanEmail, phone: cleanPhone });
+
+      mutateData((prev) => {
+        const existing = prev.customers.find(
+          (cu) =>
+            normalizeEmail(cu.email) === cleanEmail ||
+            (phoneNorm.length >= 6 && normalizePhoneDigits(cu.phone) === phoneNorm)
+        );
+        const nextCustomers: CustomerRecord[] = existing
+          ? prev.customers.map((cu) =>
+              cu.id === existing.id
+                ? {
+                    ...cu,
+                    name: cleanName || cu.name,
+                    email: cleanEmail || cu.email,
+                    phone: cleanPhone || cu.phone,
+                    deviceId,
+                    addresses: cu.addresses.length ? cu.addresses : prev.addresses,
+                    lastSeenAt: nowIso,
+                  }
+                : cu
+            )
+          : [
+              {
+                id: `cust-${Date.now()}`,
+                name: cleanName,
+                email: cleanEmail,
+                phone: cleanPhone,
+                addresses: prev.addresses,
+                deviceId,
+                totalOrders: 0,
+                totalSpent: 0,
+                createdAt: nowIso,
+                lastSeenAt: nowIso,
+              },
+              ...prev.customers,
+            ];
+
+        return { ...prev, customers: nextCustomers };
+      });
+
+      pushToast(`Welcome, ${cleanName}`, 'Signed in to your account.', 'success');
     },
-    [pushToast]
+    [deviceId, mutateData, pushToast]
   );
 
   const loginPartner = useCallback(
@@ -1445,12 +1955,14 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     payouts: data.payouts,
     notifications: data.notifications,
     addresses: data.addresses,
+    customers: data.customers,
     reviews: data.reviews,
     complaints: data.complaints,
     coupons: data.coupons,
     inspirationItems: data.inspirationItems,
     adminEmail: data.adminCredentials.email,
     storeConfig: data.storeConfig,
+    deviceId,
     favorites,
     cart,
     session,
@@ -1458,6 +1970,7 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     addToCart,
     updateCartQty,
     clearCart,
+    validateCoupon,
     placeOrder,
     toggleFavorite,
     addAddress,
@@ -1480,6 +1993,7 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     triggerPrepDelayAlert,
     replyToReview,
     updateComplaintStatus,
+    issueComplaintRefund,
     approveRestaurant,
     rejectRestaurant,
     suspendRestaurant,
@@ -1489,10 +2003,13 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     deleteReview,
     deleteComplaint,
     deletePayout,
+    deleteCustomer,
+    adjustPayout,
     settlePayout,
     updateStoreConfig,
     addCoupon,
     updateCoupon,
+    resetCouponUsage,
     deleteCoupon,
     addInspirationItem,
     updateInspirationItem,

@@ -13,6 +13,7 @@ import {
   ClipboardList,
   Clock,
   Download,
+  FileText,
   FolderPlus,
   ImagePlus,
   LogOut,
@@ -24,9 +25,11 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Store,
   Trash2,
+  Upload,
   UtensilsCrossed,
   Volume2,
   VolumeX,
@@ -151,8 +154,15 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const [regAddress, setRegAddress] = useState('');
   const [regCity, setRegCity] = useState('Mumbai');
   const [regFssai, setRegFssai] = useState('');
+  const [regFssaiDoc, setRegFssaiDoc] = useState('');
+  const [regFssaiDocName, setRegFssaiDocName] = useState('');
   const [regGst, setRegGst] = useState('');
   const [regPan, setRegPan] = useState('');
+  const [regPanDoc, setRegPanDoc] = useState('');
+  const [regPanDocName, setRegPanDocName] = useState('');
+  const [regAadhaar, setRegAadhaar] = useState('');
+  const [regAadhaarDoc, setRegAadhaarDoc] = useState('');
+  const [regAadhaarDocName, setRegAadhaarDocName] = useState('');
   const [regBankHolder, setRegBankHolder] = useState('');
   const [regBankName, setRegBankName] = useState('');
   const [regBankAcc, setRegBankAcc] = useState('');
@@ -163,6 +173,37 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const [regPureVeg, setRegPureVeg] = useState(false);
   const [regCuisines, setRegCuisines] = useState<string[]>(['North Indian']);
   const [regCover, setRegCover] = useState(IMAGES.tandoor);
+  const [regError, setRegError] = useState('');
+
+  const normalizeName = (val: string) => val.trim().replace(/\s+/g, ' ').toLowerCase();
+  const isBankNameVerified =
+    regOwner.trim().length > 0 &&
+    regBankHolder.trim().length > 0 &&
+    normalizeName(regOwner) === normalizeName(regBankHolder);
+  const isBankNameMismatch =
+    regOwner.trim().length > 0 &&
+    regBankHolder.trim().length > 0 &&
+    !isBankNameVerified;
+
+  const handleDocUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    onUrl: (url: string) => void,
+    onName: (name: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      pushToast('File too large', 'Please upload an image or PDF smaller than 3 MB.', 'alert');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      onUrl(String(reader.result));
+      onName(file.name);
+      setRegError('');
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Dashboard
   const [tab, setTab] = useState<PartnerTab>('orders');
@@ -418,9 +459,10 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
           orders: acc.orders + p.orderCount,
           gross: acc.gross + p.grossSales,
           commission: acc.commission + p.commissionDeducted,
+          adjustments: acc.adjustments + (p.adjustmentAmount || 0),
           net: acc.net + p.netPayout,
         }),
-        { orders: 0, gross: 0, commission: 0, net: 0 }
+        { orders: 0, gross: 0, commission: 0, adjustments: 0, net: 0 }
       ),
     [filteredPayouts]
   );
@@ -541,7 +583,55 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
 
   const handleRegister = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regName.trim() || !regOwner.trim() || !regEmail.trim() || !regFssai.trim()) return;
+    setRegError('');
+    const fail = (msg: string) => {
+      setRegError(msg);
+      pushToast('Complete required details', msg, 'alert');
+    };
+
+    if (!regName.trim() || !regOwner.trim() || !regEmail.trim() || !regPhone.trim() || !regAddress.trim()) {
+      fail('Please fill restaurant name, Name as per PAN Card, email, phone, and address.');
+      return;
+    }
+    if (!regFssai.trim()) {
+      fail('Please enter your FSSAI License number.');
+      return;
+    }
+    if (!regFssaiDoc) {
+      fail('Please upload your FSSAI License certificate to continue.');
+      return;
+    }
+    const cleanPan = regPan.trim().toUpperCase();
+    if (cleanPan.length < 10) {
+      fail('Please enter a valid 10-character PAN Card number (e.g. ABCDE1234F).');
+      return;
+    }
+    if (!regPanDoc) {
+      fail('Please upload your PAN Card photo/PDF to continue.');
+      return;
+    }
+    const aadhaarDigits = regAadhaar.replace(/\D/g, '');
+    if (aadhaarDigits.length !== 12) {
+      fail('Please enter a valid 12-digit Aadhaar Card number.');
+      return;
+    }
+    if (!regAadhaarDoc) {
+      fail('Please upload your Aadhaar Card photo/PDF to continue.');
+      return;
+    }
+    if (!regBankHolder.trim()) {
+      fail('Please enter the bank account holder name.');
+      return;
+    }
+    if (!isBankNameVerified) {
+      fail('Account holder name must exactly match your Name as per PAN Card.');
+      return;
+    }
+    if (!regBankName.trim() || !regBankAcc.trim() || !regBankIfsc.trim()) {
+      fail('Please fill bank name, account number, and IFSC code.');
+      return;
+    }
+
     registerRestaurant({
       name: regName,
       ownerName: regOwner,
@@ -552,9 +642,17 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
       address: regAddress,
       city: regCity,
       fssaiLicense: regFssai,
+      fssaiDocUrl: regFssaiDoc,
+      fssaiDocName: regFssaiDocName,
       gstNumber: regGst,
-      panNumber: regPan,
+      panNumber: cleanPan,
+      panDocUrl: regPanDoc,
+      panDocName: regPanDocName,
+      aadhaarNumber: aadhaarDigits,
+      aadhaarDocUrl: regAadhaarDoc,
+      aadhaarDocName: regAadhaarDocName,
       bankAccountHolder: regBankHolder,
+      bankNameVerified: isBankNameVerified,
       bankName: regBankName,
       bankAccountNumber: regBankAcc,
       bankIfsc: regBankIfsc,
@@ -958,27 +1056,208 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                   </p>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <input type="text" required value={regName} onChange={(e) => setRegName(e.target.value)} placeholder="Restaurant name" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="text" required value={regOwner} onChange={(e) => setRegOwner(e.target.value)} placeholder="Owner name" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="email" required value={regEmail} onChange={(e) => setRegEmail(e.target.value)} placeholder="Business email" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="tel" required value={regPhone} onChange={(e) => setRegPhone(e.target.value)} placeholder="Public contact phone (+91)" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="password" required value={regPass} onChange={(e) => setRegPass(e.target.value)} placeholder="Create password" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="text" required value={regFssai} onChange={(e) => setRegFssai(e.target.value)} placeholder="FSSAI License No." className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm font-mono focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="text" required value={regAddress} onChange={(e) => setRegAddress(e.target.value)} placeholder="Full address" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none sm:col-span-2" />
-                  <input type="text" value={regCity} onChange={(e) => setRegCity(e.target.value)} placeholder="City" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="text" value={regGst} onChange={(e) => setRegGst(e.target.value)} placeholder="GSTIN (optional)" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm font-mono focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="number" value={regCostForTwo} onChange={(e) => setRegCostForTwo(e.target.value)} placeholder="Cost for two (₹)" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
-                  <input type="number" value={regDeliveryMins} onChange={(e) => setRegDeliveryMins(e.target.value)} placeholder="Delivery mins" className="rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#6B655E]">Restaurant name *</label>
+                    <input type="text" required value={regName} onChange={(e) => setRegName(e.target.value)} placeholder="e.g. Royal Kitchen" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#141210]">Name as per PAN Card *</label>
+                    <input type="text" required value={regOwner} onChange={(e) => { setRegOwner(e.target.value); setRegError(''); }} placeholder="Exact name on PAN card" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#6B655E]">Business email *</label>
+                    <input type="email" required value={regEmail} onChange={(e) => setRegEmail(e.target.value)} placeholder="owner@restaurant.in" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#6B655E]">Public contact phone (+91) *</label>
+                    <input type="tel" required value={regPhone} onChange={(e) => setRegPhone(e.target.value)} placeholder="+91 98200 12345" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#6B655E]">Create password *</label>
+                    <input type="password" required value={regPass} onChange={(e) => setRegPass(e.target.value)} placeholder="Minimum 6 characters" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#6B655E]">City *</label>
+                    <input type="text" required value={regCity} onChange={(e) => setRegCity(e.target.value)} placeholder="Mumbai" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-[#6B655E]">Full address *</label>
+                    <input type="text" required value={regAddress} onChange={(e) => setRegAddress(e.target.value)} placeholder="Shop no., street, landmark, area" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#6B655E]">GSTIN (optional)</label>
+                    <input type="text" value={regGst} onChange={(e) => setRegGst(e.target.value.toUpperCase())} placeholder="27ABCDE1234F1Z5" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm font-mono uppercase focus:border-[#D92B3A] focus:outline-none" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#6B655E]">Cost for two (₹)</label>
+                      <input type="number" value={regCostForTwo} onChange={(e) => setRegCostForTwo(e.target.value)} placeholder="400" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#6B655E]">Delivery mins</label>
+                      <input type="number" value={regDeliveryMins} onChange={(e) => setRegDeliveryMins(e.target.value)} placeholder="28" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none" />
+                    </div>
+                  </div>
                 </div>
+
+                {/* Mandatory KYC Documents (FSSAI + PAN + Aadhaar + Uploads) */}
+                <div className="space-y-3 rounded-xl border border-[#D92B3A]/25 bg-[#FEF2F2]/40 p-4">
+                  <div className="flex items-center justify-between">
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-[#141210]">
+                      <FileText className="h-4 w-4 text-[#D92B3A]" />
+                      KYC Documents (Mandatory Uploads)
+                    </p>
+                    <span className="text-[10px] font-semibold text-[#D92B3A]">All 3 required</span>
+                  </div>
+
+                  {/* 1. FSSAI License + Upload */}
+                  <div className="grid gap-2.5 rounded-lg border border-[#E6E2DC] bg-white p-3 sm:grid-cols-2 sm:items-end">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#141210]">FSSAI License No. *</label>
+                      <input
+                        type="text"
+                        required
+                        value={regFssai}
+                        onChange={(e) => { setRegFssai(e.target.value); setRegError(''); }}
+                        placeholder="14-digit FSSAI number"
+                        className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs font-mono focus:border-[#D92B3A] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className={`flex w-full items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${regFssaiDoc ? 'border-[#15803D] bg-[#15803D]/5 text-[#15803D]' : 'border-[#D92B3A]/50 bg-[#FEF2F2] text-[#D92B3A] hover:bg-[#FEE2E2]'}`}>
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                          {regFssaiDoc ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <Upload className="h-3.5 w-3.5 shrink-0" />}
+                          <span className="truncate">{regFssaiDoc ? regFssaiDocName : 'Upload FSSAI Certificate *'}</span>
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          className="hidden"
+                          onChange={(e) => handleDocUpload(e, setRegFssaiDoc, setRegFssaiDocName)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* 2. PAN Card Number + Upload */}
+                  <div className="grid gap-2.5 rounded-lg border border-[#E6E2DC] bg-white p-3 sm:grid-cols-2 sm:items-end">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#141210]">PAN Card Number *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={10}
+                        value={regPan}
+                        onChange={(e) => { setRegPan(e.target.value.toUpperCase()); setRegError(''); }}
+                        placeholder="ABCDE1234F"
+                        className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs font-mono uppercase focus:border-[#D92B3A] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className={`flex w-full items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${regPanDoc ? 'border-[#15803D] bg-[#15803D]/5 text-[#15803D]' : 'border-[#D92B3A]/50 bg-[#FEF2F2] text-[#D92B3A] hover:bg-[#FEE2E2]'}`}>
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                          {regPanDoc ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <Upload className="h-3.5 w-3.5 shrink-0" />}
+                          <span className="truncate">{regPanDoc ? regPanDocName : 'Upload PAN Card *'}</span>
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          className="hidden"
+                          onChange={(e) => handleDocUpload(e, setRegPanDoc, setRegPanDocName)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* 3. Aadhaar Card Number + Upload */}
+                  <div className="grid gap-2.5 rounded-lg border border-[#E6E2DC] bg-white p-3 sm:grid-cols-2 sm:items-end">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#141210]">Aadhaar Card Number *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={14}
+                        value={regAadhaar}
+                        onChange={(e) => { setRegAadhaar(e.target.value.replace(/[^\d\s]/g, '')); setRegError(''); }}
+                        placeholder="12-digit Aadhaar number"
+                        className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs font-mono focus:border-[#D92B3A] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className={`flex w-full items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${regAadhaarDoc ? 'border-[#15803D] bg-[#15803D]/5 text-[#15803D]' : 'border-[#D92B3A]/50 bg-[#FEF2F2] text-[#D92B3A] hover:bg-[#FEE2E2]'}`}>
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                          {regAadhaarDoc ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <Upload className="h-3.5 w-3.5 shrink-0" />}
+                          <span className="truncate">{regAadhaarDoc ? regAadhaarDocName : 'Upload Aadhaar Card *'}</span>
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          className="hidden"
+                          onChange={(e) => handleDocUpload(e, setRegAadhaarDoc, setRegAadhaarDocName)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bank & Payout Details with PAN Name Auto-Verify */}
                 <div className="space-y-3 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-4">
-                  <p className="text-xs font-semibold text-[#141210]">Bank &amp; Payout Details (for Admin settlements)</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#141210]">Bank &amp; Payout Details (Auto-Verified with PAN Name)</p>
+                    {isBankNameVerified && (
+                      <span className="inline-flex items-center gap-1 rounded bg-[#15803D]/10 px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
+                        <ShieldCheck className="h-3 w-3" /> Name Verified
+                      </span>
+                    )}
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <input type="text" value={regBankHolder} onChange={(e) => setRegBankHolder(e.target.value)} placeholder="Account holder name" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs" />
-                    <input type="text" value={regBankName} onChange={(e) => setRegBankName(e.target.value)} placeholder="Bank name (e.g. HDFC Bank)" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs" />
-                    <input type="text" value={regBankAcc} onChange={(e) => setRegBankAcc(e.target.value)} placeholder="Bank account number" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs font-mono" />
-                    <input type="text" value={regBankIfsc} onChange={(e) => setRegBankIfsc(e.target.value)} placeholder="IFSC code" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs font-mono uppercase" />
+                    <div className="sm:col-span-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-[#141210]">Account holder name *</label>
+                        {regOwner.trim() && !isBankNameVerified && (
+                          <button
+                            type="button"
+                            onClick={() => { setRegBankHolder(regOwner.trim()); setRegError(''); }}
+                            className="text-[11px] font-semibold text-[#D92B3A] hover:underline cursor-pointer"
+                          >
+                            Use PAN name
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={regBankHolder}
+                        onChange={(e) => { setRegBankHolder(e.target.value); setRegError(''); }}
+                        placeholder="Must match Name as per PAN Card"
+                        className={`mt-1 w-full rounded-lg border bg-white px-3 py-2 text-xs focus:outline-none ${
+                          isBankNameVerified
+                            ? 'border-[#15803D]'
+                            : isBankNameMismatch
+                            ? 'border-[#D92B3A]'
+                            : 'border-[#E6E2DC]'
+                        }`}
+                      />
+                      {isBankNameVerified && (
+                        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#15803D]">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Auto-verified: matches Name as per PAN Card ({regOwner.trim()})
+                        </p>
+                      )}
+                      {isBankNameMismatch && (
+                        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#D92B3A]">
+                          <XCircle className="h-3.5 w-3.5" /> Mismatch: must match &quot;{regOwner.trim()}&quot; from Name as per PAN Card
+                        </p>
+                      )}
+                      {!isBankNameVerified && !isBankNameMismatch && (
+                        <p className="mt-1 text-[11px] text-[#6B655E]">
+                          Automatically checked against your &quot;Name as per PAN Card&quot; above.
+                        </p>
+                      )}
+                    </div>
+                    <input type="text" required value={regBankName} onChange={(e) => setRegBankName(e.target.value)} placeholder="Bank name (e.g. HDFC Bank) *" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs" />
+                    <input type="text" required value={regBankAcc} onChange={(e) => setRegBankAcc(e.target.value)} placeholder="Bank account number *" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs font-mono" />
+                    <input type="text" required value={regBankIfsc} onChange={(e) => setRegBankIfsc(e.target.value.toUpperCase())} placeholder="IFSC code *" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs font-mono uppercase" />
                     <input type="text" value={regUpi} onChange={(e) => setRegUpi(e.target.value)} placeholder="UPI ID (optional)" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs font-mono" />
-                    <input type="text" value={regPan} onChange={(e) => setRegPan(e.target.value)} placeholder="PAN number (optional)" className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs font-mono uppercase" />
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1033,6 +1312,12 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                     <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setRegCover)} />
                   </label>
                 </div>
+                {regError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-[#D92B3A]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#D92B3A]">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{regError}</span>
+                  </div>
+                )}
                 <button type="submit" className="w-full rounded-lg bg-[#D92B3A] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#B91E2C] cursor-pointer">
                   Submit for Admin Approval
                 </button>
@@ -2478,7 +2763,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                 </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
                   <p className="text-xs text-[#6B655E]">Orders</p>
                   <p className="mt-2 font-mono text-2xl font-bold tabular-nums">{payoutTotals.orders}</p>
@@ -2490,6 +2775,24 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                 <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
                   <p className="text-xs text-[#6B655E]">Commission</p>
                   <p className="mt-2 font-mono text-2xl font-bold text-[#6B655E] tabular-nums">₹{payoutTotals.commission.toLocaleString('en-IN')}</p>
+                </div>
+                <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
+                  <p className="text-xs text-[#6B655E]">Adjustments / Refunds</p>
+                  <p
+                    className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
+                      payoutTotals.adjustments < 0
+                        ? 'text-[#D92B3A]'
+                        : payoutTotals.adjustments > 0
+                        ? 'text-[#15803D]'
+                        : 'text-[#6B655E]'
+                    }`}
+                  >
+                    {payoutTotals.adjustments < 0
+                      ? `−₹${Math.abs(payoutTotals.adjustments).toLocaleString('en-IN')}`
+                      : payoutTotals.adjustments > 0
+                      ? `+₹${payoutTotals.adjustments.toLocaleString('en-IN')}`
+                      : '₹0'}
+                  </p>
                 </div>
                 <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
                   <p className="text-xs text-[#6B655E]">Net Payout</p>
@@ -2516,30 +2819,49 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
               )}
 
               <div className="overflow-x-auto rounded-2xl border border-[#E6E2DC] bg-white">
-                <table className="w-full min-w-[660px] text-left text-xs tabular-nums">
+                <table className="w-full min-w-[820px] text-left text-xs tabular-nums">
                   <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] text-[#6B655E]">
                     <tr>
-                      <th className="px-5 py-3">Date</th>
-                      <th className="px-5 py-3 text-right">Orders</th>
-                      <th className="px-5 py-3 text-right">Gross</th>
-                      <th className="px-5 py-3 text-right">Commission</th>
-                      <th className="px-5 py-3 text-right">Net Payout</th>
-                      <th className="px-5 py-3">Status</th>
-                      <th className="px-5 py-3">UTR</th>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3 text-right">Orders</th>
+                      <th className="px-4 py-3 text-right">Gross</th>
+                      <th className="px-4 py-3 text-right">Commission</th>
+                      <th className="px-4 py-3 text-right">Adjustment</th>
+                      <th className="px-4 py-3">Remark</th>
+                      <th className="px-4 py-3 text-right">Net Payout</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">UTR</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F0ECE6]">
-                    {filteredPayouts.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-5 py-3 font-mono">{p.dateKey}</td>
-                        <td className="px-5 py-3 text-right font-mono">{p.orderCount}</td>
-                        <td className="px-5 py-3 text-right font-mono">₹{p.grossSales.toLocaleString('en-IN')}</td>
-                        <td className="px-5 py-3 text-right font-mono text-[#6B655E]">₹{p.commissionDeducted.toLocaleString('en-IN')}</td>
-                        <td className="px-5 py-3 text-right font-mono font-semibold text-[#15803D]">₹{p.netPayout.toLocaleString('en-IN')}</td>
-                        <td className="px-5 py-3 capitalize font-semibold">{p.status}</td>
-                        <td className="px-5 py-3 font-mono text-[#6B655E]">{p.utrReference || '—'}</td>
-                      </tr>
-                    ))}
+                    {filteredPayouts.map((p) => {
+                      const adj = p.adjustmentAmount || 0;
+                      return (
+                        <tr key={p.id}>
+                          <td className="px-4 py-3 font-mono">{p.dateKey}</td>
+                          <td className="px-4 py-3 text-right font-mono">{p.orderCount}</td>
+                          <td className="px-4 py-3 text-right font-mono">₹{p.grossSales.toLocaleString('en-IN')}</td>
+                          <td className="px-4 py-3 text-right font-mono text-[#6B655E]">₹{p.commissionDeducted.toLocaleString('en-IN')}</td>
+                          <td
+                            className={`px-4 py-3 text-right font-mono font-semibold ${
+                              adj < 0 ? 'text-[#D92B3A]' : adj > 0 ? 'text-[#15803D]' : 'text-[#847D73]'
+                            }`}
+                          >
+                            {adj < 0
+                              ? `−₹${Math.abs(adj).toLocaleString('en-IN')}`
+                              : adj > 0
+                              ? `+₹${adj.toLocaleString('en-IN')}`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-3 max-w-[200px] text-[11px] text-[#6B655E]">
+                            {p.adjustmentRemark || '—'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold text-[#15803D]">₹{p.netPayout.toLocaleString('en-IN')}</td>
+                          <td className="px-4 py-3 capitalize font-semibold">{p.status}</td>
+                          <td className="px-4 py-3 font-mono text-[#6B655E]">{p.utrReference || '—'}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2622,6 +2944,18 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                     <p className="text-sm text-[#141210]">{c.description}</p>
                     {c.evidenceImage && (
                       <FoodImage src={c.evidenceImage} alt="Customer complaint proof" className="h-28 w-40 rounded-lg object-cover border border-[#E6E2DC]" />
+                    )}
+                    {c.refundDeducted && (
+                      <div className="rounded-xl border border-[#D92B3A]/25 bg-[#FEF2F2] px-4 py-2.5 text-xs space-y-0.5">
+                        <p className="font-bold text-[#D92B3A]">
+                          Auto-deducted from payout: −₹{(c.refundAmount || 0).toLocaleString('en-IN')}
+                        </p>
+                        <p className="text-[#6B655E]">
+                          Refunded to <strong className="text-[#141210]">{c.customerName}</strong>
+                          {c.orderNumber ? ` (${c.orderNumber})` : ''} — Reason:{' '}
+                          <strong className="text-[#141210]">{c.refundReason || c.category}</strong>
+                        </p>
+                      </div>
                     )}
                     <div className="flex flex-wrap gap-2">
                       <input

@@ -40,6 +40,9 @@ export const COUPONS: Coupon[] = [
     value: 50,
     maxDiscount: 120,
     isActive: true,
+    singleUsePerUser: true,
+    firstOrderOnly: false,
+    usedByKeys: [],
   },
   {
     id: 'cpn-2',
@@ -50,6 +53,9 @@ export const COUPONS: Coupon[] = [
     value: 100,
     maxDiscount: 100,
     isActive: true,
+    singleUsePerUser: true,
+    firstOrderOnly: true,
+    usedByKeys: [],
   },
   {
     id: 'cpn-3',
@@ -60,6 +66,9 @@ export const COUPONS: Coupon[] = [
     value: 35,
     maxDiscount: 35,
     isActive: true,
+    singleUsePerUser: true,
+    firstOrderOnly: false,
+    usedByKeys: [],
   },
 ];
 
@@ -126,6 +135,7 @@ export const SEED_STORE_CONFIG: StoreConfig = {
   offerBanners: SEED_OFFER_BANNERS,
   deliveryFee: 35,
   freeDeliveryThreshold: 500,
+  packagingFee: 0,
   taxPercent: 5,
   defaultCommissionRate: 18,
   supportPhone: '+91 1800 120 4490',

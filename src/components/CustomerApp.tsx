@@ -18,6 +18,7 @@ import {
   Search,
   ShoppingBag,
   Star,
+  Store,
   Tag,
   Trash2,
   User,
@@ -104,6 +105,7 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
     updateCartQty,
     clearCart,
     placeOrder,
+    validateCoupon,
     toggleFavorite,
     addAddress,
     removeAddress,
@@ -141,10 +143,23 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
   const [selectedAddressId, setSelectedAddressId] = useState<string>(addresses[0]?.id || '');
   const [couponInput, setCouponInput] = useState('');
   const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
-  const [customerName, setCustomerName] = useState(session?.role === 'customer' ? session.name : 'Aarav Patel');
-  const [customerPhone, setCustomerPhone] = useState(session?.phone || '+91 98200 12345');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
+  const [customerName, setCustomerName] = useState(session?.role === 'customer' ? session.name : '');
+  const [customerPhone, setCustomerPhone] = useState(session?.role === 'customer' ? (session.phone || '') : '');
   const [orderNotes, setOrderNotes] = useState('');
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [inlineLoginName, setInlineLoginName] = useState('');
+  const [inlineLoginEmail, setInlineLoginEmail] = useState('');
+  const [inlineLoginPhone, setInlineLoginPhone] = useState('');
+
+  useEffect(() => {
+    if (session?.role === 'customer') {
+      setCustomerName(session.name);
+      if (session.phone) setCustomerPhone(session.phone);
+      setCheckoutError(null);
+    }
+  }, [session]);
 
   // Active Tracked Order
   const [trackedOrderId, setTrackedOrderId] = useState<string | null>(orders[0]?.id || null);
@@ -323,8 +338,10 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
     return Math.min(raw, appliedCoupon.maxDiscount);
   }, [appliedCoupon, cartSubtotal]);
 
+  const packagingFee =
+    cartSubtotal === 0 ? 0 : Math.max(0, Math.round(Number(storeConfig.packagingFee) || 0));
   const taxAmount = Math.round((cartSubtotal * storeConfig.taxPercent) / 100);
-  const grandTotal = Math.max(0, cartSubtotal + deliveryFee + taxAmount - discountAmount);
+  const grandTotal = Math.max(0, cartSubtotal + deliveryFee + packagingFee + taxAmount - discountAmount);
 
   const activeTrackedOrder: Order | undefined = useMemo(() => {
     if (trackedOrderId) {
@@ -378,30 +395,73 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
   };
 
   const handleApplyCoupon = () => {
-    const clean = couponInput.trim().toUpperCase();
-    const coupon = activeCoupons.find((c) => c.code === clean);
-    if (!coupon) {
-      const sample = activeCoupons.slice(0, 3).map((c) => c.code).join(', ');
-      pushToast('Invalid coupon', sample ? `Try ${sample}.` : 'No active coupons right now.', 'default');
+    setCouponError(null);
+    const res = validateCoupon(couponInput, cartSubtotal, {
+      phone: customerPhone || session?.phone,
+      email: session?.role === 'customer' ? session.email : undefined,
+    });
+    if (!res.ok || !res.coupon) {
+      setAppliedCouponCode(null);
+      setCouponError(res.error || 'Invalid coupon.');
+      pushToast('Coupon not applied', res.error || 'Invalid coupon.', 'alert');
       return;
     }
-    if (cartSubtotal < coupon.minOrder) {
-      pushToast('Minimum order not met', `Add ₹${coupon.minOrder - cartSubtotal} more.`, 'default');
+    setAppliedCouponCode(res.coupon.code);
+    pushToast('Coupon applied', `${res.coupon.code} discount added.`, 'success');
+  };
+
+  const handleInlineLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inlineLoginName.trim() || !inlineLoginEmail.trim() || inlineLoginPhone.replace(/\D/g, '').length < 6) {
+      setCheckoutError('Please enter your full name, email, and valid mobile number.');
       return;
     }
-    setAppliedCouponCode(coupon.code);
-    pushToast('Coupon applied', `${coupon.code} discount added.`, 'success');
+    loginCustomer(inlineLoginName, inlineLoginEmail, inlineLoginPhone);
+    setCustomerName(inlineLoginName.trim());
+    setCustomerPhone(inlineLoginPhone.trim());
+    setInlineLoginName('');
+    setInlineLoginEmail('');
+    setInlineLoginPhone('');
+    setCheckoutError(null);
+    setCouponError(null);
   };
 
   const handleCheckout = () => {
-    const addr = addresses.find((a) => a.id === selectedAddressId) || addresses[0];
-    if (!addr) {
-      pushToast('Add delivery address', 'Please add a delivery address first.', 'default');
+    setCheckoutError(null);
+    if (session?.role !== 'customer') {
+      const msg = 'Please login with your name, email & mobile number before placing an order.';
+      setCheckoutError(msg);
+      pushToast('Login required', msg, 'alert');
       return;
     }
+    if (!paymentMethod) {
+      const msg = 'Please select Cash on Delivery or Online payment (UPI / Card).';
+      setCheckoutError(msg);
+      pushToast('Payment mode required', msg, 'alert');
+      return;
+    }
+    const addr = addresses.find((a) => a.id === selectedAddressId) || addresses[0];
+    if (!addr) {
+      const msg = 'Please add a delivery address first.';
+      setCheckoutError(msg);
+      pushToast('Add delivery address', msg, 'default');
+      return;
+    }
+    if (appliedCouponCode) {
+      const recheck = validateCoupon(appliedCouponCode, cartSubtotal, {
+        phone: customerPhone || session.phone,
+        email: session.email,
+      });
+      if (!recheck.ok) {
+        setAppliedCouponCode(null);
+        setCouponError(recheck.error || 'Coupon is no longer valid.');
+        pushToast('Coupon removed', recheck.error || 'Coupon cannot be used.', 'alert');
+        return;
+      }
+    }
     const order = placeOrder({
-      customerName,
-      customerPhone,
+      customerName: customerName || session.name,
+      customerPhone: customerPhone || session.phone || '',
       deliveryAddress: `${addr.line1}, ${addr.area}, ${addr.city} - ${addr.pincode}`,
       paymentMethod,
       couponCode: appliedCoupon?.code,
@@ -414,6 +474,9 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
       setCartOpen(false);
       setAppliedCouponCode(null);
       setCouponInput('');
+      setCouponError(null);
+      setCheckoutError(null);
+      setPaymentMethod('');
       setOrderNotes('');
       setView('orders');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -579,15 +642,37 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
             </button>
           </nav>
 
-          <button
-            onClick={() => setCartOpen(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#D92B3A] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#B91E2C] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ShoppingBag className="h-4 w-4" />
-            <span className="tabular-nums">Cart ({cartCount})</span>
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onNavigatePartner}
+              className="hidden sm:inline-flex items-center gap-2 rounded-lg border-2 border-[#D92B3A] bg-[#FEF2F2] px-4 py-2 text-sm font-bold text-[#D92B3A] transition-colors hover:bg-[#D92B3A] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Store className="h-4 w-4" />
+              <span>Partner with {storeConfig.brandName}</span>
+            </button>
+            <button
+              onClick={() => setCartOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#D92B3A] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#B91E2C] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ShoppingBag className="h-4 w-4" />
+              <span className="tabular-nums">Cart ({cartCount})</span>
+            </button>
+          </div>
         </div>
       </header>
+
+      {/* Prominent Partner Strip for Mobile (visible right at the top) */}
+      <div className="border-b border-[#E6E2DC] bg-[#FEF2F2] px-4 py-2.5 sm:hidden">
+        <button
+          type="button"
+          onClick={onNavigatePartner}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#D92B3A] bg-white px-4 py-2 text-sm font-bold text-[#D92B3A] cursor-pointer"
+        >
+          <Store className="h-4 w-4" />
+          <span>Partner with {storeConfig.brandName}</span>
+        </button>
+      </div>
 
       {/* Mobile Secondary Tabs */}
       <div className="flex items-center justify-around gap-2 border-b border-[#E6E2DC] bg-white px-4 py-2.5 text-xs font-medium text-[#6B655E] md:hidden">
@@ -649,9 +734,9 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                 )}
               </div>
 
-              {/* Auto-Rotating Top-Rated Restaurant Banner Carousel */}
+              {/* Auto-Rotating Top-Rated Restaurant Banner Carousel (Full Uncropped Photo Framing) */}
               <div
-                className="relative h-[220px] overflow-hidden rounded-2xl border border-[#E6E2DC] bg-[#141210] sm:h-[270px] lg:h-[310px]"
+                className="relative overflow-hidden rounded-2xl border border-[#E6E2DC] bg-[#141210]"
                 onMouseEnter={() => setBannerPaused(true)}
                 onMouseLeave={() => setBannerPaused(false)}
               >
@@ -659,102 +744,111 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                   <FoodImage
                     src={storeConfig.heroImage}
                     alt={storeConfig.heroHeadline}
-                    className="h-full w-full object-cover"
+                    className="aspect-[16/9] max-h-[340px] w-full object-cover object-center"
                   />
                 ) : (
-                  <>
+                  <div className="relative">
                     {topRatedBanners.map((rest, idx) => {
                       const active = idx === bannerIndex;
                       return (
                         <div
                           key={rest.id}
-                          className={`absolute inset-0 transition-opacity duration-700 ${
-                            active ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'
+                          className={`grid items-stretch transition-opacity duration-500 md:grid-cols-12 ${
+                            active
+                              ? 'relative z-10 opacity-100'
+                              : 'pointer-events-none absolute inset-0 z-0 opacity-0'
                           }`}
                         >
-                          <FoodImage
-                            src={rest.coverImage}
-                            alt={rest.name}
-                            className="h-full w-full object-cover"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/15" />
-
-                          {/* Top Rated Badge */}
-                          <div className="absolute left-5 top-5 flex items-center gap-2">
-                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/55 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-sm">
-                              <Star className="h-3.5 w-3.5 fill-[#F59E0B] text-[#F59E0B]" />
-                              Top Rated #{idx + 1} · {rest.rating.toFixed(1)}
-                            </span>
-                            <span className="rounded-lg bg-white/95 px-2.5 py-1.5 text-[11px] font-semibold text-[#141210]">
-                              {rest.isPureVeg ? 'Pure Veg' : 'Veg & Non-Veg'}
-                            </span>
+                          {/* Full Food Photo — Proper Aspect Ratio, Never Chopped */}
+                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#1D1A17] md:order-2 md:col-span-7 md:aspect-[16/9] md:max-h-[340px]">
+                            <FoodImage
+                              src={rest.coverImage}
+                              alt={rest.name}
+                              className="h-full w-full object-cover object-center"
+                            />
                           </div>
 
-                          {/* Bottom Overlay Info + CTA */}
-                          <div className="absolute bottom-10 left-6 right-6 flex flex-wrap items-end justify-between gap-4 text-white">
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-white/80">
-                                {rest.cuisine.slice(0, 2).join(' · ')}
-                              </p>
-                              <p className="mt-0.5 truncate font-display text-2xl font-bold">
-                                {rest.name}
-                              </p>
-                              <p className="mt-0.5 text-xs text-white/85 tabular-nums">
-                                {rest.deliveryTimeMins} min · {rest.ownerPhone}
-                              </p>
+                          {/* Clean Dark Editorial Info Panel */}
+                          <div className="flex flex-col justify-between gap-4 bg-[#141210] p-5 text-white md:order-1 md:col-span-5 md:p-8">
+                            <div className="space-y-3">
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                                <span className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2.5 py-1 text-[#FBBF24]">
+                                  <Star className="h-3.5 w-3.5 fill-[#FBBF24] text-[#FBBF24]" />
+                                  Top Rated #{idx + 1} · {rest.rating.toFixed(1)}
+                                </span>
+                                <span className="rounded-md bg-white/10 px-2.5 py-1 text-white/90">
+                                  {rest.isPureVeg ? 'Pure Veg' : 'Veg & Non-Veg'}
+                                </span>
+                              </div>
+                              <div>
+                                <p className="text-xs text-white/70">
+                                  {rest.cuisine.slice(0, 3).join(' · ')}
+                                </p>
+                                <h2 className="mt-1 font-display text-2xl font-bold leading-tight text-white md:text-3xl">
+                                  {rest.name}
+                                </h2>
+                                <p className="mt-1.5 text-xs text-white/75 tabular-nums">
+                                  {rest.deliveryTimeMins} min delivery · ₹{rest.costForTwo} for two
+                                </p>
+                              </div>
                             </div>
-                            <button
-                              onClick={() => openRestaurant(rest.id)}
-                              className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#F4F1EC] whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              View menu
-                            </button>
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                              <button
+                                onClick={() => openRestaurant(rest.id)}
+                                className="rounded-lg bg-[#D92B3A] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#B91E2C] whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                View menu
+                              </button>
+                              {topRatedBanners.length > 1 && (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBannerIndex(
+                                        (prev) => (prev - 1 + topRatedBanners.length) % topRatedBanners.length
+                                      )
+                                    }
+                                    aria-label="Previous top-rated restaurant"
+                                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 text-white transition-colors hover:bg-white/15 cursor-pointer"
+                                  >
+                                    <ChevronLeft className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBannerIndex((prev) => (prev + 1) % topRatedBanners.length)
+                                    }
+                                    aria-label="Next top-rated restaurant"
+                                    className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 text-white transition-colors hover:bg-white/15 cursor-pointer"
+                                  >
+                                    <ChevronRight className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
                     })}
 
-                    {/* Prev / Next Controls */}
+                    {/* Progress Dots */}
                     {topRatedBanners.length > 1 && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBannerIndex((prev) => (prev - 1 + topRatedBanners.length) % topRatedBanners.length)
-                          }
-                          aria-label="Previous top-rated restaurant"
-                          className="absolute left-3 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-colors hover:bg-black/70 cursor-pointer"
-                        >
-                          <ChevronLeft className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBannerIndex((prev) => (prev + 1) % topRatedBanners.length)
-                          }
-                          aria-label="Next top-rated restaurant"
-                          className="absolute right-3 top-1/2 z-20 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-colors hover:bg-black/70 cursor-pointer"
-                        >
-                          <ChevronRight className="h-4 w-4" />
-                        </button>
-
-                        {/* Progress Dots */}
-                        <div className="absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5">
-                          {topRatedBanners.map((r, idx) => (
-                            <button
-                              key={r.id}
-                              type="button"
-                              aria-label={`Show ${r.name}`}
-                              onClick={() => setBannerIndex(idx)}
-                              className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                                idx === bannerIndex ? 'w-6 bg-white' : 'w-1.5 bg-white/50 hover:bg-white/80'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </>
+                      <div className="absolute bottom-3 right-4 z-20 flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1 backdrop-blur-sm">
+                        {topRatedBanners.map((r, idx) => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            aria-label={`Show ${r.name}`}
+                            onClick={() => setBannerIndex(idx)}
+                            className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                              idx === bannerIndex ? 'w-5 bg-white' : 'w-1.5 bg-white/50 hover:bg-white/80'
+                            }`}
+                          />
+                        ))}
+                      </div>
                     )}
-                  </>
+                  </div>
                 )}
               </div>
             </section>
@@ -1486,7 +1580,7 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                         <h3 className="mt-0.5 font-display text-lg font-semibold text-[#141210]">
                           {ord.restaurantName}
                         </h3>
-                        {ord.restaurantPhone && (
+                        {ord.restaurantPhone && ord.status !== 'delivered' && ord.status !== 'cancelled' && (
                           <p className="text-xs text-[#6B655E] tabular-nums">
                             Restaurant phone: {ord.restaurantPhone}
                           </p>
@@ -1778,7 +1872,7 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
               <button onClick={() => setView('orders')} className="hover:text-[#141210] cursor-pointer">
                 My Orders & Live Map
               </button>
-              <button onClick={onNavigatePartner} className="font-medium text-[#141210] hover:text-[#D92B3A] cursor-pointer">
+              <button onClick={onNavigatePartner} className="text-sm font-bold text-[#D92B3A] hover:underline cursor-pointer">
                 Partner with {storeConfig.brandName}
               </button>
             </div>
@@ -1953,6 +2047,9 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                 Order {complaintOrder.orderNumber} · {complaintOrder.restaurantName}
               </p>
             )}
+            <p className="rounded-lg bg-[#FFFBEB] px-3 py-2 text-[11px] leading-relaxed text-[#92400E]">
+              Complaints go directly to <strong>{storeConfig.brandName} Support</strong> and are shared with both Admin and the restaurant for quick resolution or refund.
+            </p>
             <select
               value={complaintCategory}
               onChange={(e) => setComplaintCategory(e.target.value as ComplaintCategory)}
@@ -2109,21 +2206,37 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                       <input
                         type="text"
                         value={couponInput}
-                        onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          setCouponInput(e.target.value.toUpperCase());
+                          setCouponError(null);
+                        }}
                         placeholder="ZHINGAT50"
                         className="flex-1 rounded-lg border border-[#E6E2DC] px-3 py-2 font-mono text-xs uppercase"
                       />
                       <button
+                        type="button"
                         onClick={handleApplyCoupon}
                         className="rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                       >
                         Apply
                       </button>
                     </div>
-                    {appliedCoupon && (
-                      <p className="mt-1.5 text-xs font-medium text-[#15803D]">
-                        Saved ₹{discountAmount} with {appliedCoupon.code}
+                    {couponError && (
+                      <p className="mt-1.5 rounded-md bg-[#D92B3A]/10 px-2.5 py-1.5 text-[11px] font-medium text-[#D92B3A]">
+                        {couponError}
                       </p>
+                    )}
+                    {appliedCoupon && (
+                      <div className="mt-1.5 flex items-center justify-between text-xs font-medium text-[#15803D]">
+                        <span>Saved ₹{discountAmount} with {appliedCoupon.code}</span>
+                        <button
+                          type="button"
+                          onClick={() => setAppliedCouponCode(null)}
+                          className="text-[11px] text-[#6B655E] underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     )}
                     {activeCoupons.length > 0 && (
                       <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -2133,11 +2246,18 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                             type="button"
                             onClick={() => {
                               setCouponInput(c.code);
-                              if (cartSubtotal >= c.minOrder) {
-                                setAppliedCouponCode(c.code);
-                                pushToast('Coupon applied', `${c.code} discount added.`, 'success');
+                              setCouponError(null);
+                              const res = validateCoupon(c.code, cartSubtotal, {
+                                phone: customerPhone || session?.phone,
+                                email: session?.role === 'customer' ? session.email : undefined,
+                              });
+                              if (res.ok && res.coupon) {
+                                setAppliedCouponCode(res.coupon.code);
+                                pushToast('Coupon applied', `${res.coupon.code} discount added.`, 'success');
                               } else {
-                                pushToast('Minimum order not met', `Add ₹${c.minOrder - cartSubtotal} more for ${c.code}.`, 'default');
+                                setAppliedCouponCode(null);
+                                setCouponError(res.error || 'Coupon not eligible.');
+                                pushToast('Coupon not applied', res.error || 'Coupon not eligible.', 'alert');
                               }
                             }}
                             className="inline-flex items-center gap-1 rounded border border-[#E6E2DC] bg-[#F8F7F4] px-2 py-1 font-mono text-[10px] font-semibold text-[#141210] hover:border-[#D92B3A] cursor-pointer"
@@ -2150,61 +2270,164 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                     )}
                   </div>
 
-                  <div className="space-y-3 border-t border-[#E6E2DC] pt-4">
-                    <label className="text-xs font-semibold">Delivery address</label>
-                    <select
-                      value={selectedAddressId}
-                      onChange={(e) => setSelectedAddressId(e.target.value)}
-                      className="w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
+                  {/* Login Gate or Customer Details */}
+                  {session?.role !== 'customer' ? (
+                    <form
+                      onSubmit={handleInlineLogin}
+                      className="space-y-2.5 rounded-xl border border-[#D92B3A]/30 bg-[#FEF2F2] p-4"
                     >
-                      {addresses.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label} — {a.line1}, {a.area}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="grid grid-cols-2 gap-2">
+                      <div className="flex items-start gap-2">
+                        <User className="mt-0.5 h-4 w-4 text-[#D92B3A] shrink-0" />
+                        <div>
+                          <p className="text-xs font-bold text-[#141210]">
+                            Login required to place order
+                          </p>
+                          <p className="text-[11px] text-[#6B655E]">
+                            Enter your details once so we can confirm your order and lock offers securely.
+                          </p>
+                        </div>
+                      </div>
                       <input
                         type="text"
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Your name"
-                        className="rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                        required
+                        value={inlineLoginName}
+                        onChange={(e) => setInlineLoginName(e.target.value)}
+                        placeholder="Full name *"
+                        className="w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
+                      />
+                      <input
+                        type="email"
+                        required
+                        value={inlineLoginEmail}
+                        onChange={(e) => setInlineLoginEmail(e.target.value)}
+                        placeholder="Email address *"
+                        className="w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
                       />
                       <input
                         type="tel"
-                        value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="Phone number"
-                        className="rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                        required
+                        value={inlineLoginPhone}
+                        onChange={(e) => setInlineLoginPhone(e.target.value)}
+                        placeholder="Mobile number (+91 98...) *"
+                        className="w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2A2622] cursor-pointer"
+                      >
+                        Login &amp; Continue
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="space-y-3 border-t border-[#E6E2DC] pt-4">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold">Delivery address</label>
+                        <span className="text-[11px] font-medium text-[#15803D]">
+                          Signed in as {session.name}
+                        </span>
+                      </div>
+                      <select
+                        value={selectedAddressId}
+                        onChange={(e) => setSelectedAddressId(e.target.value)}
+                        className="w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
+                      >
+                        {addresses.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.label} — {a.line1}, {a.area}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          placeholder="Your name"
+                          className="rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                        />
+                        <input
+                          type="tel"
+                          value={customerPhone}
+                          onChange={(e) => setCustomerPhone(e.target.value)}
+                          placeholder="Mobile number"
+                          className="rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={orderNotes}
+                        onChange={(e) => setOrderNotes(e.target.value)}
+                        placeholder="Order note (optional)"
+                        className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
                       />
                     </div>
-                    <input
-                      type="text"
-                      value={orderNotes}
-                      onChange={(e) => setOrderNotes(e.target.value)}
-                      placeholder="Order note (optional)"
-                      className="w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
-                    />
-                  </div>
+                  )}
 
+                  {/* Explicit Payment Mode Selection */}
                   <div className="border-t border-[#E6E2DC] pt-4">
-                    <label className="text-xs font-semibold">Payment method</label>
-                    <div className="mt-2 grid grid-cols-3 gap-2">
-                      {(['UPI', 'Card', 'COD'] as PaymentMethod[]).map((m) => (
-                        <button
-                          key={m}
-                          onClick={() => setPaymentMethod(m)}
-                          className={`rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
-                            paymentMethod === m
-                              ? 'border-[#D92B3A] bg-[#D92B3A]/10 text-[#D92B3A]'
-                              : 'border-[#E6E2DC] text-[#6B655E]'
-                          }`}
-                        >
-                          {m === 'COD' ? 'Cash' : m}
-                        </button>
-                      ))}
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold">
+                        Payment method <span className="text-[#D92B3A]">*</span>
+                      </label>
+                      {!paymentMethod && (
+                        <span className="text-[11px] font-medium text-[#B45309]">Required</span>
+                      )}
                     </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('COD');
+                          setCheckoutError(null);
+                        }}
+                        className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                          paymentMethod === 'COD'
+                            ? 'border-[#D92B3A] bg-[#D92B3A]/10 text-[#D92B3A]'
+                            : 'border-[#E6E2DC] text-[#141210] hover:bg-[#F8F7F4]'
+                        }`}
+                      >
+                        <p className="text-xs font-bold">Cash on Delivery</p>
+                        <p className="text-[10px] text-[#6B655E]">Pay cash at doorstep</p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('UPI');
+                          setCheckoutError(null);
+                        }}
+                        className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                          paymentMethod === 'UPI' || paymentMethod === 'Card'
+                            ? 'border-[#D92B3A] bg-[#D92B3A]/10 text-[#D92B3A]'
+                            : 'border-[#E6E2DC] text-[#141210] hover:bg-[#F8F7F4]'
+                        }`}
+                      >
+                        <p className="text-xs font-bold">Online Payment</p>
+                        <p className="text-[10px] text-[#6B655E]">UPI or Debit/Credit Card</p>
+                      </button>
+                    </div>
+                    {(paymentMethod === 'UPI' || paymentMethod === 'Card') && (
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        {(['UPI', 'Card'] as PaymentMethod[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setPaymentMethod(m)}
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                              paymentMethod === m
+                                ? 'border-[#141210] bg-[#141210] text-white'
+                                : 'border-[#E6E2DC] text-[#6B655E]'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {!paymentMethod && (
+                      <p className="mt-1.5 text-[11px] text-[#6B655E]">
+                        Please choose Cash on Delivery or Online payment to continue.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1.5 border-t border-[#E6E2DC] pt-4 text-xs tabular-nums">
@@ -2213,16 +2436,29 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                       <span className="font-mono">₹{cartSubtotal}</span>
                     </div>
                     <div className="flex justify-between text-[#6B655E]">
-                      <span>Delivery fee</span>
+                      <span>
+                        Delivery fee
+                        {deliveryFee === 0 && storeConfig.freeDeliveryThreshold > 0 && (
+                          <span className="ml-1 text-[10px] text-[#15803D]">
+                            (Free above ₹{storeConfig.freeDeliveryThreshold})
+                          </span>
+                        )}
+                      </span>
                       <span className="font-mono">{deliveryFee === 0 ? 'Free' : `₹${deliveryFee}`}</span>
                     </div>
+                    {packagingFee > 0 && (
+                      <div className="flex justify-between text-[#6B655E]">
+                        <span>Packaging charge</span>
+                        <span className="font-mono">₹{packagingFee}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-[#6B655E]">
-                      <span>Taxes ({storeConfig.taxPercent}%)</span>
+                      <span>GST / Tax ({storeConfig.taxPercent}%)</span>
                       <span className="font-mono">₹{taxAmount}</span>
                     </div>
                     {discountAmount > 0 && (
                       <div className="flex justify-between font-medium text-[#15803D]">
-                        <span>Coupon discount</span>
+                        <span>Coupon discount ({appliedCoupon?.code})</span>
                         <span className="font-mono">-₹{discountAmount}</span>
                       </div>
                     )}
@@ -2233,12 +2469,26 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
                   </div>
                 </div>
 
-                <div className="border-t border-[#E6E2DC] p-5">
+                <div className="space-y-2 border-t border-[#E6E2DC] p-5">
+                  {checkoutError && (
+                    <p className="rounded-lg bg-[#D92B3A]/10 px-3 py-2 text-[11px] font-medium text-[#D92B3A]">
+                      {checkoutError}
+                    </p>
+                  )}
                   <button
+                    type="button"
                     onClick={handleCheckout}
-                    className="w-full rounded-xl bg-[#D92B3A] px-5 py-3 text-sm font-semibold text-white hover:bg-[#B91E2C] cursor-pointer"
+                    className={`w-full rounded-xl px-5 py-3 text-sm font-semibold text-white cursor-pointer ${
+                      session?.role === 'customer' && paymentMethod
+                        ? 'bg-[#D92B3A] hover:bg-[#B91E2C]'
+                        : 'bg-[#141210] hover:bg-[#2A2622]'
+                    }`}
                   >
-                    Place order · ₹{grandTotal}
+                    {session?.role !== 'customer'
+                      ? 'Login above to place order'
+                      : !paymentMethod
+                      ? 'Select Cash or Online payment'
+                      : `Place order (${paymentMethod === 'COD' ? 'Cash' : paymentMethod}) · ₹${grandTotal}`}
                   </button>
                 </div>
               </>

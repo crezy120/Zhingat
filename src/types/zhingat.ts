@@ -38,9 +38,17 @@ export interface Restaurant {
   address: string;
   city: string;
   fssaiLicense: string;
+  fssaiDocUrl?: string;
+  fssaiDocName?: string;
   gstNumber?: string;
   panNumber?: string;
+  panDocUrl?: string;
+  panDocName?: string;
+  aadhaarNumber?: string;
+  aadhaarDocUrl?: string;
+  aadhaarDocName?: string;
   bankAccountHolder?: string;
+  bankNameVerified?: boolean;
   bankName?: string;
   bankAccountNumber?: string;
   bankIfsc?: string;
@@ -120,8 +128,10 @@ export interface Order {
   id: string;
   orderNumber: string;
   customerId: string;
+  customerEmail?: string;
   customerName: string;
   customerPhone: string;
+  deviceId?: string;
   restaurantId: string;
   restaurantName: string;
   restaurantPhone?: string;
@@ -129,6 +139,7 @@ export interface Order {
   items: OrderItem[];
   subtotal: number;
   deliveryFee: number;
+  packagingFee?: number;
   taxAmount: number;
   discountAmount: number;
   couponCode?: string;
@@ -177,6 +188,11 @@ export interface Complaint {
   evidenceImage?: string;
   status: ComplaintStatus;
   resolutionNote?: string;
+  refundAmount?: number;
+  refundReason?: string;
+  refundDeducted?: boolean;
+  refundPayoutId?: string;
+  refundedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -189,6 +205,9 @@ export interface PayoutSettlement {
   orderCount: number;
   grossSales: number;
   commissionDeducted: number;
+  adjustmentAmount?: number; // negative = refund/missing-item deduction, positive = credit bonus
+  adjustmentRemark?: string;
+  adjustedAt?: string;
   netPayout: number;
   status: PayoutStatus;
   utrReference?: string;
@@ -224,6 +243,22 @@ export interface Coupon {
   value: number;
   maxDiscount: number;
   isActive: boolean;
+  singleUsePerUser?: boolean;
+  firstOrderOnly?: boolean;
+  usedByKeys?: string[]; // locked by dev:<deviceId>, ph:<phoneDigits>, em:<email>
+}
+
+export interface CustomerRecord {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  addresses: SavedAddress[];
+  deviceId: string;
+  totalOrders: number;
+  totalSpent: number;
+  createdAt: string;
+  lastSeenAt: string;
 }
 
 export interface InspirationItem {
@@ -269,6 +304,7 @@ export interface StoreConfig {
   offerBanners: OfferBanner[];
   deliveryFee: number;
   freeDeliveryThreshold: number;
+  packagingFee?: number;
   taxPercent: number;
   defaultCommissionRate: number;
   supportPhone: string;
