@@ -15,8 +15,11 @@ import {
   Download,
   FileText,
   FolderPlus,
+  HelpCircle,
   ImagePlus,
+  LifeBuoy,
   LogOut,
+  Mail,
   MapPin,
   MessageSquare,
   Pencil,
@@ -24,6 +27,7 @@ import {
   Play,
   Plus,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -53,11 +57,11 @@ import partnerOnboardingThumb from '../assets/images/partner_onboarding_thumb_17
 import { formatDateKey, IMAGES } from '../lib/seed';
 import { playOrderChime, unlockAudio } from '../lib/sound';
 import { calculatePrepTimeMins, useZhingat } from '../lib/store';
-import type { MenuAddon, MenuItem, Order, OrderItem, OrderStatus } from '../types/zhingat';
+import type { MenuAddon, MenuItem, Order, OrderItem, OrderStatus, PartnerTicketCategory } from '../types/zhingat';
 import { FoodImage } from './FoodImage';
 import { VegMark } from './VegMark';
 
-type PartnerTab = 'orders' | 'menu' | 'reporting' | 'payouts' | 'reviews' | 'complaints' | 'profile';
+type PartnerTab = 'orders' | 'menu' | 'reporting' | 'payouts' | 'reviews' | 'complaints' | 'profile' | 'help';
 
 interface PartnerDashboardProps {
   onBackToStorefront: () => void;
@@ -106,6 +110,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     payouts,
     reviews,
     complaints,
+    partnerTickets,
     notifications,
     storeConfig,
     session,
@@ -123,6 +128,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     triggerPrepDelayAlert,
     replyToReview,
     updateComplaintStatus,
+    submitPartnerTicket,
     markRoleNotificationsRead,
     loginPartner,
     logout,
@@ -136,6 +142,10 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const [loginError, setLoginError] = useState('');
   const [appLookupQuery, setAppLookupQuery] = useState('');
   const [showOnboardingGuide, setShowOnboardingGuide] = useState(false);
+  const [ticketCategory, setTicketCategory] = useState<PartnerTicketCategory>('Suspension appeal');
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketMessage, setTicketMessage] = useState('');
+  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const authPanelRef = useRef<HTMLDivElement>(null);
 
   const openAuthPanel = (mode: 'login' | 'register' | 'applications') => {
@@ -353,6 +363,11 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     [complaints, partnerRestaurant]
   );
 
+  const restTickets = useMemo(
+    () => (partnerRestaurant ? (partnerTickets || []).filter((t) => t.restaurantId === partnerRestaurant.id) : []),
+    [partnerTickets, partnerRestaurant]
+  );
+
   const restNotifications = useMemo(
     () =>
       partnerRestaurant
@@ -366,6 +381,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const unreadCount = restNotifications.filter((n) => !n.isRead).length;
   const activeOrdersCount = restOrders.filter((o) => o.status !== 'delivered' && o.status !== 'cancelled').length;
   const openComplaintsCount = restComplaints.filter((c) => c.status !== 'resolved').length;
+  const openTicketsCount = restTickets.filter((t) => t.status !== 'resolved').length;
   const incomingPlacedOrders = useMemo(
     () => restOrders.filter((o) => o.status === 'placed'),
     [restOrders]
@@ -1357,6 +1373,11 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                             <p className="truncate text-xs text-[#6B655E]">
                               {r.ownerName} · {r.city} · {r.ownerEmail}
                             </p>
+                            {r.status === 'suspended' && r.suspensionReason && (
+                              <p className="mt-1 text-[11px] font-medium text-[#B91C1C]">
+                                Reason: {r.suspensionReason}
+                              </p>
+                            )}
                           </div>
                         </div>
                         <div className="flex items-center gap-3">
@@ -1373,6 +1394,8 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                               ? 'Approved & Live'
                               : r.status === 'pending'
                               ? 'Pending Review'
+                              : r.status === 'suspended'
+                              ? 'Suspended'
                               : 'Rejected'}
                           </span>
                           <button
@@ -1469,6 +1492,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     { id: 'reviews', label: 'Reviews', icon: MessageSquare, badge: restReviews.length },
     { id: 'complaints', label: 'Complaints', icon: AlertTriangle, badge: openComplaintsCount },
     { id: 'profile', label: 'Shop Profile', icon: Store },
+    { id: 'help', label: 'Help & Support', icon: LifeBuoy, badge: openTicketsCount },
   ];
 
   return (
@@ -1535,6 +1559,8 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                 ? 'Shop Profile & Bank Details'
                 : tab === 'reporting'
                 ? 'Reporting'
+                : tab === 'help'
+                ? 'Help & Support'
                 : tab}
             </h1>
             <p className="truncate text-xs text-[#6B655E] lg:hidden">{partnerRestaurant.name}</p>
@@ -1649,21 +1675,106 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
         </div>
 
         <main className="mx-auto w-full max-w-6xl space-y-6 p-6">
-          {partnerRestaurant.status !== 'approved' && (
-            <div className="rounded-2xl border border-[#D97706]/30 bg-[#FFFBEB] p-5">
-              <div className="flex items-start gap-3">
-                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#B45309]" />
-                <div>
-                  <h2 className="font-display text-base font-semibold">
-                    {partnerRestaurant.status === 'pending'
-                      ? 'Waiting for Admin approval'
-                      : 'Account status: ' + partnerRestaurant.status}
-                  </h2>
-                  <p className="mt-1 text-xs text-[#6B655E]">
-                    {partnerRestaurant.rejectionReason ||
-                      'Your restaurant is hidden from customers until Master Admin approves your registration.'}
-                  </p>
+          {partnerRestaurant.status === 'suspended' ? (
+            <div className="rounded-2xl border-2 border-[#D92B3A]/40 bg-[#FEF2F2] p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3 max-w-2xl">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#D92B3A] text-white">
+                    <ShieldAlert className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="font-display text-lg font-bold text-[#991B1B]">
+                      Your Restaurant ID is Suspended
+                    </h2>
+                    <p className="text-xs text-[#7F1D1D]">
+                      Your shop is currently hidden from customers and new orders are paused. You can still view past orders, payouts, complaints, and update your profile below.
+                    </p>
+                    <div className="rounded-xl border border-[#D92B3A]/25 bg-white px-4 py-3 text-sm text-[#141210]">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-[#D92B3A]">
+                        Reason from {storeConfig.brandName} Admin
+                      </p>
+                      <p className="mt-1 font-medium leading-relaxed">
+                        {partnerRestaurant.suspensionReason ||
+                          'Your account was suspended by Master Admin. Please raise a help ticket or contact support below to get the exact details.'}
+                      </p>
+                      {partnerRestaurant.suspendedAt && (
+                        <p className="mt-1.5 text-[11px] text-[#6B655E]">
+                          Suspended on: {new Date(partnerRestaurant.suspendedAt).toLocaleString('en-IN')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 border-t border-[#D92B3A]/15 pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTicketCategory('Suspension appeal');
+                    setTicketSubject(`Reactivation Appeal — ${partnerRestaurant.name}`);
+                    setTicketMessage(
+                      partnerRestaurant.suspensionReason
+                        ? `Regarding suspension reason: "${partnerRestaurant.suspensionReason}". We have resolved this issue and request reactivation.`
+                        : 'Please review our restaurant account and help reactivate our ID.'
+                    );
+                    setTab('help');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#D92B3A] px-4 py-2 text-xs font-bold text-white hover:bg-[#B91E2C] cursor-pointer"
+                >
+                  <LifeBuoy className="h-3.5 w-3.5" />
+                  Appeal / Request Reactivation
+                </button>
+                <a
+                  href={`tel:${storeConfig.supportPhone.replace(/\s+/g, '')}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D92B3A]/35 bg-white px-3.5 py-2 text-xs font-semibold text-[#991B1B] hover:bg-[#FEE2E2]"
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                  Call Support ({storeConfig.supportPhone})
+                </a>
+                <a
+                  href={`mailto:${storeConfig.supportEmail}?subject=${encodeURIComponent(`Suspension Help - ${partnerRestaurant.name}`)}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E2DC] bg-white px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F8F7F4]"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Email Support
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setTab('profile')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E2DC] bg-white px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F8F7F4] cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Check KYC / Profile
+                </button>
+              </div>
+            </div>
+          ) : partnerRestaurant.status !== 'approved' && (
+            <div className="rounded-2xl border border-[#D97706]/30 bg-[#FFFBEB] p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#B45309]" />
+                  <div>
+                    <h2 className="font-display text-base font-semibold">
+                      {partnerRestaurant.status === 'pending'
+                        ? 'Waiting for Admin approval'
+                        : 'Account status: ' + partnerRestaurant.status}
+                    </h2>
+                    <p className="mt-1 text-xs text-[#6B655E]">
+                      {partnerRestaurant.rejectionReason ||
+                        'Your restaurant is hidden from customers until Master Admin approves your registration.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTicketCategory('KYC or bank update');
+                    setTab('help');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D97706]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer"
+                >
+                  <LifeBuoy className="h-3.5 w-3.5" /> Need Help?
+                </button>
               </div>
             </div>
           )}
@@ -2975,6 +3086,285 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                   </div>
                 ))
               )}
+            </div>
+          )}
+
+          {/* HELP & SUPPORT CENTER TAB */}
+          {tab === 'help' && (
+            <div className="space-y-6">
+              {/* Top Support Contact Strip */}
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-2">
+                  <div className="flex items-center gap-2 text-[#D92B3A]">
+                    <Phone className="h-4 w-4" />
+                    <span className="text-xs font-bold uppercase tracking-wide">Call Partner Helpdesk</span>
+                  </div>
+                  <p className="font-mono text-base font-bold text-[#141210]">{storeConfig.supportPhone}</p>
+                  <p className="text-xs text-[#6B655E]">Direct support for urgent order, rider, or suspension help.</p>
+                  <a
+                    href={`tel:${storeConfig.supportPhone.replace(/\s+/g, '')}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#D92B3A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B91E2C]"
+                  >
+                    <Phone className="h-3.5 w-3.5" /> Call Now
+                  </a>
+                </div>
+
+                <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-2">
+                  <div className="flex items-center gap-2 text-[#141210]">
+                    <Mail className="h-4 w-4 text-[#D92B3A]" />
+                    <span className="text-xs font-bold uppercase tracking-wide">Email Support</span>
+                  </div>
+                  <p className="truncate font-mono text-sm font-bold text-[#141210]">{storeConfig.supportEmail}</p>
+                  <p className="text-xs text-[#6B655E]">Share FSSAI/PAN docs, payout statements, or written appeals.</p>
+                  <a
+                    href={`mailto:${storeConfig.supportEmail}?subject=${encodeURIComponent(`Partner Support - ${partnerRestaurant.name}`)}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E2DC] bg-white px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F8F7F4]"
+                  >
+                    <Mail className="h-3.5 w-3.5" /> Send Email
+                  </a>
+                </div>
+
+                <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className={`h-4 w-4 ${partnerRestaurant.status === 'approved' ? 'text-[#15803D]' : 'text-[#D92B3A]'}`} />
+                    <span className="text-xs font-bold uppercase tracking-wide text-[#141210]">Account Status</span>
+                  </div>
+                  <p
+                    className={`font-display text-lg font-bold capitalize ${
+                      partnerRestaurant.status === 'approved'
+                        ? 'text-[#15803D]'
+                        : partnerRestaurant.status === 'pending'
+                        ? 'text-[#B45309]'
+                        : 'text-[#D92B3A]'
+                    }`}
+                  >
+                    {partnerRestaurant.status}
+                  </p>
+                  <p className="text-xs text-[#6B655E] line-clamp-2">
+                    {partnerRestaurant.status === 'suspended'
+                      ? partnerRestaurant.suspensionReason || 'Suspended by Master Admin — submit an appeal below.'
+                      : partnerRestaurant.status === 'approved'
+                      ? 'Your kitchen is approved and visible to customers when Online.'
+                      : partnerRestaurant.rejectionReason || 'Verification in progress by Master Admin.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-6 lg:grid-cols-12">
+                {/* Raise Support Ticket / Appeal Form */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!ticketMessage.trim()) {
+                      pushToast('Message required', 'Please describe your issue or appeal before sending.', 'default');
+                      return;
+                    }
+                    submitPartnerTicket({
+                      restaurantId: partnerRestaurant.id,
+                      category: ticketCategory,
+                      subject: ticketSubject.trim() || ticketCategory,
+                      message: ticketMessage.trim(),
+                    });
+                    setTicketSubject('');
+                    setTicketMessage('');
+                  }}
+                  className="lg:col-span-6 space-y-4 rounded-2xl border border-[#E6E2DC] bg-white p-6"
+                >
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#141210]">
+                      Raise Help Ticket or Suspension Appeal
+                    </h2>
+                    <p className="mt-1 text-xs text-[#6B655E]">
+                      Messages go directly to {storeConfig.brandName} Master Admin. You will see their reply right here.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-[#141210]">Issue Category</label>
+                    <select
+                      value={ticketCategory}
+                      onChange={(e) => setTicketCategory(e.target.value as PartnerTicketCategory)}
+                      className="mt-1 w-full rounded-xl border border-[#E6E2DC] bg-white px-3 py-2.5 text-sm"
+                    >
+                      <option value="Suspension appeal">Suspension appeal / Reactivate ID</option>
+                      <option value="Order or rider issue">Order or Rapido rider issue</option>
+                      <option value="Payout or refund query">Payout / Settlement / Refund deduction query</option>
+                      <option value="Menu or photo update">Menu / Price / Dish photo help</option>
+                      <option value="KYC or bank update">FSSAI / PAN / Aadhaar / Bank KYC update</option>
+                      <option value="Technical or login help">Technical / Login / Password help</option>
+                      <option value="Other">Other restaurant help</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-[#141210]">Subject</label>
+                    <input
+                      type="text"
+                      value={ticketSubject}
+                      onChange={(e) => setTicketSubject(e.target.value)}
+                      placeholder="Short title (e.g., Request to reactivate ID / Order #ZHG-7483 payout query)"
+                      className="mt-1 w-full rounded-xl border border-[#E6E2DC] px-3 py-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold text-[#141210]">
+                      Describe your problem or appeal <span className="text-[#D92B3A]">*</span>
+                    </label>
+                    <textarea
+                      required
+                      rows={4}
+                      value={ticketMessage}
+                      onChange={(e) => setTicketMessage(e.target.value)}
+                      placeholder="Write clearly what happened, order number (if any), and steps you took to fix it..."
+                      className="mt-1 w-full rounded-xl border border-[#E6E2DC] px-3 py-2.5 text-sm"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#D92B3A] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#B91E2C] cursor-pointer"
+                  >
+                    <Send className="h-4 w-4" />
+                    Send to {storeConfig.brandName} Admin
+                  </button>
+                </form>
+
+                {/* Quick Restaurant Shortcuts + FAQs */}
+                <div className="lg:col-span-6 space-y-5">
+                  <div className="rounded-2xl border border-[#E6E2DC] bg-white p-6 space-y-3">
+                    <h3 className="font-display text-base font-bold text-[#141210]">Quick Restaurant Shortcuts</h3>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        onClick={() => setTab('profile')}
+                        className="flex items-center gap-2.5 rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-left text-xs font-semibold text-[#141210] hover:bg-[#F0ECE6] cursor-pointer"
+                      >
+                        <FileText className="h-4 w-4 text-[#D92B3A] shrink-0" />
+                        <span>Update KYC, FSSAI &amp; Bank Details</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTab('payouts')}
+                        className="flex items-center gap-2.5 rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-left text-xs font-semibold text-[#141210] hover:bg-[#F0ECE6] cursor-pointer"
+                      >
+                        <Wallet className="h-4 w-4 text-[#15803D] shrink-0" />
+                        <span>Check Payouts &amp; Refund Deductions</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTab('complaints')}
+                        className="flex items-center gap-2.5 rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-left text-xs font-semibold text-[#141210] hover:bg-[#F0ECE6] cursor-pointer"
+                      >
+                        <AlertTriangle className="h-4 w-4 text-[#B45309] shrink-0" />
+                        <span>View Customer Complaints ({openComplaintsCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTab('menu')}
+                        className="flex items-center gap-2.5 rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-left text-xs font-semibold text-[#141210] hover:bg-[#F0ECE6] cursor-pointer"
+                      >
+                        <UtensilsCrossed className="h-4 w-4 text-[#141210] shrink-0" />
+                        <span>Manage Menu, Stock &amp; Prices</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-[#E6E2DC] bg-white p-6 space-y-3">
+                    <h3 className="inline-flex items-center gap-2 font-display text-base font-bold text-[#141210]">
+                      <HelpCircle className="h-4 w-4 text-[#D92B3A]" />
+                      Partner FAQs &amp; Guidelines
+                    </h3>
+                    <div className="divide-y divide-[#F0ECE6]">
+                      {[
+                        {
+                          q: 'Why was my restaurant ID suspended & how do I reactivate it?',
+                          a: 'The exact reason set by Master Admin appears in the red banner at the top of your dashboard. Fix the issue (e.g. packaging, hygiene, or KYC documents), then submit a "Suspension appeal" ticket here or call support. Once verified, Admin will reactivate your ID.',
+                        },
+                        {
+                          q: 'How does the order preparation timer work?',
+                          a: 'When you click Accept Order, an automatic countdown starts (15 minutes for regular orders, up to 30 minutes for large orders). Please mark "Order Ready" before time runs out to avoid delay alerts.',
+                        },
+                        {
+                          q: 'Who assigns the delivery rider?',
+                          a: `${storeConfig.brandName} Master Admin assigns the Rapido delivery rider. Until assigned, both you and the customer see "Assigning soon". Once assigned, the rider's name and phone number appear automatically.`,
+                        },
+                        {
+                          q: 'Why was an amount deducted from my payout?',
+                          a: 'If a customer raises a verified complaint (missing item, wrong order, food quality) and Admin issues a refund, that amount is automatically deducted from your payout with a clear reason visible under both Complaints and Sales & Payouts.',
+                        },
+                        {
+                          q: 'What if I forget my partner login password?',
+                          a: `Contact ${storeConfig.brandName} Support from your registered phone number. After verification, Master Admin can view or reset your login password immediately.`,
+                        },
+                      ].map((faq, idx) => (
+                        <div key={faq.q} className="py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setOpenFaqIdx(openFaqIdx === idx ? null : idx)}
+                            className="flex w-full items-center justify-between gap-2 text-left text-xs font-semibold text-[#141210] cursor-pointer"
+                          >
+                            <span>{faq.q}</span>
+                            <span className="shrink-0 font-mono text-[#D92B3A]">
+                              {openFaqIdx === idx ? '−' : '+'}
+                            </span>
+                          </button>
+                          {openFaqIdx === idx && (
+                            <p className="mt-1.5 text-xs leading-relaxed text-[#6B655E]">{faq.a}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Ticket History */}
+              <div className="space-y-3">
+                <h3 className="font-display text-lg font-bold text-[#141210]">
+                  Your Help Tickets &amp; Appeals ({restTickets.length})
+                </h3>
+                {restTickets.length === 0 ? (
+                  <div className="rounded-2xl border border-[#E6E2DC] bg-white p-10 text-center text-sm text-[#6B655E]">
+                    You haven&apos;t submitted any help tickets or appeals yet.
+                  </div>
+                ) : (
+                  restTickets.map((t) => (
+                    <div key={t.id} className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#D92B3A]">{t.ticketNumber}</span>
+                            <span className="text-[11px] font-semibold text-[#6B655E]">{t.category}</span>
+                            <span className="text-[11px] text-[#847D73]">
+                              {new Date(t.createdAt).toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                          <h4 className="mt-0.5 font-display text-base font-bold text-[#141210]">{t.subject}</h4>
+                        </div>
+                        <span
+                          className={`text-xs font-bold capitalize ${
+                            t.status === 'resolved'
+                              ? 'text-[#15803D]'
+                              : t.status === 'in_review'
+                              ? 'text-[#B45309]'
+                              : 'text-[#D92B3A]'
+                          }`}
+                        >
+                          {t.status.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-sm text-[#141210] whitespace-pre-wrap">{t.message}</p>
+                      {t.adminReply && (
+                        <div className="rounded-xl border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-3 text-xs space-y-0.5">
+                          <p className="font-bold text-[#15803D]">Reply from {storeConfig.brandName} Admin:</p>
+                          <p className="text-[#141210]">{t.adminReply}</p>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           )}
 

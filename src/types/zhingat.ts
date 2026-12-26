@@ -65,6 +65,8 @@ export interface Restaurant {
   isOpen: boolean;
   status: RestaurantStatus;
   rejectionReason?: string;
+  suspensionReason?: string;
+  suspendedAt?: string;
   commissionRate: number;
   offerText?: string;
   openingHours?: string;
@@ -193,6 +195,34 @@ export interface Complaint {
   refundDeducted?: boolean;
   refundPayoutId?: string;
   refundedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PartnerTicketStatus = 'open' | 'in_review' | 'resolved';
+
+export type PartnerTicketCategory =
+  | 'Suspension appeal'
+  | 'Menu or photo update'
+  | 'Order or rider issue'
+  | 'Payout or refund query'
+  | 'KYC or bank update'
+  | 'Technical or login help'
+  | 'Other';
+
+export interface PartnerTicket {
+  id: string;
+  ticketNumber: string;
+  restaurantId: string;
+  restaurantName: string;
+  ownerName: string;
+  ownerPhone: string;
+  ownerEmail: string;
+  category: PartnerTicketCategory;
+  subject: string;
+  message: string;
+  status: PartnerTicketStatus;
+  adminReply?: string;
   createdAt: string;
   updatedAt: string;
 }

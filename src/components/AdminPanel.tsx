@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
   Bike,
@@ -13,11 +14,13 @@ import {
   EyeOff,
   ImagePlus,
   KeyRound,
+  LifeBuoy,
   LogOut,
   Pencil,
   Phone,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Tag,
@@ -49,6 +52,7 @@ import type {
   OfferBanner,
   Order,
   OrderStatus,
+  PartnerTicketStatus,
   PayoutSettlement,
   Restaurant,
   StoreConfig,
@@ -113,6 +117,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     payouts,
     reviews,
     complaints,
+    partnerTickets,
     coupons,
     inspirationItems,
     adminEmail,
@@ -122,6 +127,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     approveRestaurant,
     rejectRestaurant,
     suspendRestaurant,
+    updateSuspensionReason,
     reactivateRestaurant,
     updateRestaurantProfile,
     deleteRestaurant,
@@ -136,6 +142,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     deleteComplaint,
     updateComplaintStatus,
     issueComplaintRefund,
+    updatePartnerTicket,
+    deletePartnerTicket,
     deletePayout,
     deleteCustomer,
     adjustPayout,
@@ -167,6 +175,11 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   const [tab, setTab] = useState<AdminTab>('approvals');
   const [rejectModalId, setRejectModalId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('Please upload a clearer FSSAI certificate copy.');
+  const [suspendTarget, setSuspendTarget] = useState<{ id: string; name: string; editing?: boolean } | null>(null);
+  const [suspendReason, setSuspendReason] = useState('');
+  const [suspendError, setSuspendError] = useState('');
+  const [complaintSubTab, setComplaintSubTab] = useState<'customer' | 'partner'>('customer');
+  const [ticketReplyDrafts, setTicketReplyDrafts] = useState<Record<string, string>>({});
   const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState | null>(null);
   const [payoutFilterDate, setPayoutFilterDate] = useState('');
   const [payoutBankModalId, setPayoutBankModalId] = useState<string | null>(null);
@@ -363,6 +376,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   const [refundModalComplaint, setRefundModalComplaint] = useState<Complaint | null>(null);
   const [refundForm, setRefundForm] = useState({ amount: '', reason: '' });
   const [refundError, setRefundError] = useState('');
+  const [detailOrder, setDetailOrder] = useState<Order | null>(null);
 
   // Coupons Manager local state
   const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
@@ -493,14 +507,40 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       .filter((p) => p.status !== 'settled')
       .reduce((s, p) => s + p.netPayout, 0);
     const openComplaints = complaints.filter((c) => c.status !== 'resolved').length;
+    const openPartnerTickets = partnerTickets.filter((t) => t.status !== 'resolved').length;
     return {
       gmv,
       commission,
       pendingPayoutSum,
       openComplaints,
+      openPartnerTickets,
       approvedCount: approvedRestaurants.length,
     };
-  }, [approvedRestaurants.length, complaints, payouts]);
+  }, [approvedRestaurants.length, complaints, partnerTickets, payouts]);
+
+  const openSuspendModal = (rest: Restaurant, editing = false) => {
+    setSuspendTarget({ id: rest.id, name: rest.name, editing });
+    setSuspendReason(editing ? rest.suspensionReason || '' : '');
+    setSuspendError('');
+  };
+
+  const handleConfirmSuspend = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!suspendTarget) return;
+    const trimmed = suspendReason.trim();
+    if (!trimmed) {
+      setSuspendError('Please write a reason so the restaurant knows why it is suspended.');
+      return;
+    }
+    if (suspendTarget.editing) {
+      updateSuspensionReason(suspendTarget.id, trimmed);
+    } else {
+      suspendRestaurant(suspendTarget.id, trimmed);
+    }
+    setSuspendTarget(null);
+    setSuspendReason('');
+    setSuspendError('');
+  };
 
   const dailyChartData = useMemo(() => {
     const map = new Map<string, { date: string; GMV: number; Commission: number }>();
@@ -1026,7 +1066,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     { id: 'food', label: 'Food Items' },
     { id: 'orders', label: 'Orders' },
     { id: 'customers', label: `Customers (${allCustomerRows.length})` },
-    { id: 'complaints', label: `Complaints (${totals.openComplaints})` },
+    { id: 'complaints', label: `Complaints & Help (${totals.openComplaints + totals.openPartnerTickets})` },
     { id: 'reviews', label: 'Reviews' },
     { id: 'wallet', label: 'Wallet' },
     { id: 'payouts', label: 'Payouts' },
@@ -1184,17 +1224,45 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
               className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-5 py-3.5 text-xs ${
                 inspectedRestaurant.status === 'approved'
                   ? 'border-[#15803D]/30 bg-[#F0FDF4] text-[#166534]'
+                  : inspectedRestaurant.status === 'suspended'
+                  ? 'border-[#D92B3A]/35 bg-[#FEF2F2] text-[#991B1B]'
                   : 'border-[#D97706]/30 bg-[#FFFBEB] text-[#92400E]'
               }`}
             >
-              <span className="font-semibold">
-                {inspectedRestaurant.status === 'approved'
-                  ? 'LIVE ON CUSTOMER APP — Customers can currently order all visible items below.'
-                  : inspectedRestaurant.status === 'pending'
-                  ? 'PENDING REVIEW (HIDDEN FROM CUSTOMERS) — Check every uploaded item below before approving.'
-                  : `STATUS: ${inspectedRestaurant.status.toUpperCase()} — Currently hidden from customers.`}
-              </span>
-              <span className="font-mono tabular-nums">{inspectedMenu.length} dishes uploaded</span>
+              <div className="space-y-1">
+                <span className="font-semibold inline-flex items-center gap-1.5">
+                  {inspectedRestaurant.status === 'suspended' && <ShieldAlert className="h-4 w-4 text-[#D92B3A]" />}
+                  {inspectedRestaurant.status === 'approved'
+                    ? 'LIVE ON CUSTOMER APP — Customers can currently order all visible items below.'
+                    : inspectedRestaurant.status === 'pending'
+                    ? 'PENDING REVIEW (HIDDEN FROM CUSTOMERS) — Check every uploaded item below before approving.'
+                    : inspectedRestaurant.status === 'suspended'
+                    ? `ACCOUNT SUSPENDED (HIDDEN FROM CUSTOMERS)${
+                        inspectedRestaurant.suspendedAt
+                          ? ` · ${new Date(inspectedRestaurant.suspendedAt).toLocaleString('en-IN')}`
+                          : ''
+                      }`
+                    : `STATUS: ${inspectedRestaurant.status.toUpperCase()} — Currently hidden from customers.`}
+                </span>
+                {inspectedRestaurant.status === 'suspended' && (
+                  <p className="text-[11px] text-[#7F1D1D]">
+                    <strong>Suspension Reason (shown to restaurant):</strong>{' '}
+                    {inspectedRestaurant.suspensionReason || 'No reason recorded yet — click Edit Reason to add one.'}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {inspectedRestaurant.status === 'suspended' && (
+                  <button
+                    type="button"
+                    onClick={() => openSuspendModal(inspectedRestaurant, true)}
+                    className="rounded-lg border border-[#D92B3A]/35 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#D92B3A] hover:bg-[#FEE2E2] cursor-pointer"
+                  >
+                    Edit Reason
+                  </button>
+                )}
+                <span className="font-mono tabular-nums">{inspectedMenu.length} dishes uploaded</span>
+              </div>
             </div>
 
             {/* Full Restaurant Card + Admin Moderation Actions */}
@@ -1274,8 +1342,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   )}
                   {inspectedRestaurant.status === 'approved' && (
                     <button
-                      onClick={() => suspendRestaurant(inspectedRestaurant.id)}
-                      className="rounded-lg border border-[#E6E2DC] bg-white px-4 py-2 text-xs font-semibold text-[#B45309] cursor-pointer"
+                      onClick={() => openSuspendModal(inspectedRestaurant)}
+                      className="rounded-lg border border-[#B45309]/40 bg-[#FFFBEB] px-4 py-2 text-xs font-semibold text-[#B45309] hover:bg-[#FEF3C7] cursor-pointer"
                     >
                       Suspend (Hide from app)
                     </button>
@@ -1685,6 +1753,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                       <tr>
                         <th className="px-5 py-3">Order</th>
                         <th className="px-5 py-3">Customer</th>
+                        <th className="px-5 py-3">Ordered Items</th>
                         <th className="px-5 py-3 text-right">Total</th>
                         <th className="px-5 py-3">Status</th>
                         <th className="px-5 py-3 text-right">Action</th>
@@ -1692,12 +1761,44 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                     </thead>
                     <tbody className="divide-y divide-[#F0ECE6]">
                       {inspectedOrders.map((o) => (
-                        <tr key={o.id}>
-                          <td className="px-5 py-3 font-mono font-semibold">{o.orderNumber}</td>
-                          <td className="px-5 py-3">{o.customerName}</td>
+                        <tr key={o.id} className="align-top">
+                          <td className="px-5 py-3">
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(o)}
+                              className="font-mono font-semibold text-[#D92B3A] hover:underline cursor-pointer"
+                            >
+                              {o.orderNumber}
+                            </button>
+                            <p className="text-[10px] text-[#6B655E]">{o.dateKey}</p>
+                          </td>
+                          <td className="px-5 py-3">
+                            <p className="font-semibold text-[#141210]">{o.customerName}</p>
+                            <p className="font-mono text-[11px] text-[#6B655E]">{o.customerPhone}</p>
+                          </td>
+                          <td className="px-5 py-3 space-y-1 max-w-[260px]">
+                            {o.items.map((it, idx) => (
+                              <div key={`${o.id}-insp-${idx}`} className="text-[11px] text-[#141210]">
+                                <span className="font-semibold">{it.quantity}× {it.name}</span>
+                                <span className="ml-1 font-mono text-[#6B655E]">₹{it.price * it.quantity}</span>
+                                {it.selectedAddons && it.selectedAddons.length > 0 && (
+                                  <p className="text-[10px] text-[#6B655E]">
+                                    + {it.selectedAddons.map((a) => a.name).join(', ')}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </td>
                           <td className="px-5 py-3 text-right font-mono font-semibold">₹{o.totalAmount}</td>
                           <td className="px-5 py-3 capitalize font-semibold">{o.status.replace(/_/g, ' ')}</td>
-                          <td className="px-5 py-3 text-right">
+                          <td className="px-5 py-3 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(o)}
+                              className="text-xs font-semibold text-[#141210] hover:text-[#D92B3A] cursor-pointer"
+                            >
+                              Details
+                            </button>
                             <button
                               onClick={() =>
                                 setConfirmDelete({
@@ -1908,7 +2009,16 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                         <p className="font-mono text-[11px] text-[#847D73]">{r.ownerEmail}</p>
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono tabular-nums">{dishCount}</td>
-                      <td className="px-5 py-3.5 font-semibold capitalize">{r.status}</td>
+                      <td className="px-5 py-3.5">
+                        <p className={`font-semibold capitalize ${r.status === 'suspended' ? 'text-[#D92B3A]' : r.status === 'approved' ? 'text-[#15803D]' : ''}`}>
+                          {r.status}
+                        </p>
+                        {r.status === 'suspended' && r.suspensionReason && (
+                          <p className="mt-0.5 max-w-[200px] truncate text-[10px] text-[#B91C1C]" title={r.suspensionReason}>
+                            {r.suspensionReason}
+                          </p>
+                        )}
+                      </td>
                       <td className="px-5 py-3.5 text-right space-x-2 whitespace-nowrap">
                         <button
                           onClick={() => openEditRestaurant(r)}
@@ -1926,12 +2036,12 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                           <Eye className="h-3 w-3" /> Open Store
                         </button>
                         {r.status === 'approved' ? (
-                          <button onClick={() => suspendRestaurant(r.id)} className="rounded-md border border-[#E6E2DC] px-2.5 py-1 font-medium cursor-pointer">
+                          <button onClick={() => openSuspendModal(r)} className="rounded-md border border-[#B45309]/40 bg-[#FFFBEB] px-2.5 py-1 font-semibold text-[#B45309] hover:bg-[#FEF3C7] cursor-pointer">
                             Suspend
                           </button>
                         ) : (
                           <button onClick={() => reactivateRestaurant(r.id)} className="rounded-md bg-[#15803D] px-2.5 py-1 font-semibold text-white cursor-pointer">
-                            Approve
+                            {r.status === 'suspended' ? 'Re-activate' : 'Approve'}
                           </button>
                         )}
                         <button
@@ -2055,7 +2165,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   <tr>
                     <th className="px-4 py-3">Order</th>
                     <th className="px-4 py-3">Customer</th>
-                    <th className="px-4 py-3">Restaurant</th>
+                    <th className="px-4 py-3">Restaurant &amp; Ordered Items</th>
                     <th className="px-4 py-3">Prep Timer</th>
                     <th className="px-4 py-3">Rider (Rapido)</th>
                     <th className="px-4 py-3">Delivery Status</th>
@@ -2070,20 +2180,57 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                       o.prepDeadlineAt &&
                       Date.now() > new Date(o.prepDeadlineAt).getTime();
                     return (
-                      <tr key={o.id} className={isDelayed ? 'bg-[#FEF2F2]/60' : ''}>
+                      <tr key={o.id} className={`align-top ${isDelayed ? 'bg-[#FEF2F2]/60' : ''}`}>
                         <td className="px-4 py-3">
-                          <p className="font-mono font-semibold">{o.orderNumber}</p>
+                          <button
+                            type="button"
+                            onClick={() => setDetailOrder(o)}
+                            className="font-mono font-semibold text-[#D92B3A] hover:underline cursor-pointer"
+                          >
+                            {o.orderNumber}
+                          </button>
                           <p className="text-[11px] text-[#6B655E]">{o.dateKey}</p>
+                          <p className="text-[10px] font-semibold text-[#6B655E]">{o.paymentMethod === 'COD' ? 'Cash (COD)' : o.paymentMethod}</p>
                         </td>
                         <td className="px-4 py-3">
                           <p className="font-semibold text-[#141210]">{o.customerName}</p>
                           <a href={`tel:${o.customerPhone.replace(/\s+/g, '')}`} className="font-mono text-[11px] text-[#D92B3A] hover:underline">
                             {o.customerPhone}
                           </a>
+                          <p className="mt-0.5 max-w-[160px] text-[10px] leading-snug text-[#6B655E] line-clamp-2">
+                            {o.deliveryAddress}
+                          </p>
                         </td>
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-[#141210]">{o.restaurantName}</p>
-                          <p className="text-[11px] text-[#6B655E]">{o.items.length} item(s)</p>
+                        <td className="px-4 py-3 min-w-[230px] max-w-[300px] space-y-1.5">
+                          <p className="font-semibold text-[#141210]">{o.restaurantName}</p>
+                          <div className="space-y-1 rounded-lg border border-[#F0ECE6] bg-[#FAF9F7] px-2.5 py-2">
+                            {o.items.map((it, idx) => (
+                              <div key={`${o.id}-it-${idx}`} className="flex items-start justify-between gap-2 text-[11px]">
+                                <div className="min-w-0">
+                                  <span className="inline-flex items-center gap-1.5 font-medium text-[#141210]">
+                                    <VegMark isVeg={it.isVeg} />
+                                    <span>{it.quantity}× {it.name}</span>
+                                  </span>
+                                  {it.selectedAddons && it.selectedAddons.length > 0 && (
+                                    <p className="pl-4 text-[10px] text-[#6B655E]">
+                                      + {it.selectedAddons.map((a) => a.name).join(', ')}
+                                    </p>
+                                  )}
+                                  {it.addonNote && (
+                                    <p className="pl-4 text-[10px] italic text-[#B45309]">Note: {it.addonNote}</p>
+                                  )}
+                                </div>
+                                <span className="font-mono text-[10px] font-semibold text-[#6B655E] shrink-0">
+                                  ₹{it.price * it.quantity}
+                                </span>
+                              </div>
+                            ))}
+                            {o.notes && (
+                              <p className="border-t border-[#E6E2DC] pt-1 text-[10px] text-[#B45309]">
+                                Order note: {o.notes}
+                              </p>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           {isDelayed ? (
@@ -2130,6 +2277,13 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => setDetailOrder(o)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#E6E2DC] bg-white px-2 py-1.5 text-[11px] font-semibold text-[#141210] hover:bg-[#FAF9F7] cursor-pointer"
+                            >
+                              <Eye className="h-3 w-3" /> Details
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => openRiderModal(o)}
                               className="inline-flex items-center gap-1 rounded-md bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#2B2723] whitespace-nowrap cursor-pointer"
                             >
@@ -2160,16 +2314,185 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
           </div>
         )}
 
-        {/* COMPLAINTS TAB (Update status + Delete) */}
+        {/* COMPLAINTS & PARTNER HELP/APPEALS TAB */}
         {!inspectedRestaurant && tab === 'complaints' && (
           <div className="space-y-4">
-            <h2 className="font-display text-xl font-semibold">Customer complaints ({complaints.length})</h2>
-            {complaints.length === 0 ? (
-              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-12 text-center text-sm text-[#6B655E]">
-                No complaints on file.
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setComplaintSubTab('customer')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${
+                    complaintSubTab === 'customer'
+                      ? 'bg-[#141210] text-white'
+                      : 'border border-[#E6E2DC] bg-white text-[#6B655E] hover:text-[#141210]'
+                  }`}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Customer Complaints ({totals.openComplaints} open)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComplaintSubTab('partner')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer ${
+                    complaintSubTab === 'partner'
+                      ? 'bg-[#D92B3A] text-white'
+                      : 'border border-[#E6E2DC] bg-white text-[#6B655E] hover:text-[#141210]'
+                  }`}
+                >
+                  <LifeBuoy className="h-3.5 w-3.5" />
+                  Partner Help &amp; Appeals ({totals.openPartnerTickets} open)
+                </button>
+              </div>
+            </div>
+
+            {complaintSubTab === 'partner' ? (
+              <div className="space-y-4">
+                <h2 className="font-display text-xl font-semibold">
+                  Partner Help &amp; Suspension Appeals ({partnerTickets.length})
+                </h2>
+                {partnerTickets.length === 0 ? (
+                  <div className="rounded-2xl border border-[#E6E2DC] bg-white p-12 text-center text-sm text-[#6B655E]">
+                    No restaurant support tickets or suspension appeals yet.
+                  </div>
+                ) : (
+                  partnerTickets.map((t) => {
+                    const linkedRest = restaurants.find((r) => r.id === t.restaurantId);
+                    const isSuspended = linkedRest?.status === 'suspended';
+                    return (
+                      <div key={t.id} className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-[#D92B3A]">{t.ticketNumber}</span>
+                              <span
+                                className={`text-[11px] font-bold ${
+                                  t.category === 'Suspension appeal' ? 'text-[#B91C1C]' : 'text-[#B45309]'
+                                }`}
+                              >
+                                {t.category}
+                              </span>
+                              <span className="text-[11px] text-[#6B655E]">
+                                {new Date(t.createdAt).toLocaleString('en-IN')}
+                              </span>
+                            </div>
+                            <h3 className="mt-1 font-display text-base font-bold text-[#141210]">{t.subject}</h3>
+                            <p className="text-xs text-[#6B655E]">
+                              <strong className="text-[#141210]">{t.restaurantName}</strong> · {t.ownerName} ·{' '}
+                              <a href={`tel:${t.ownerPhone.replace(/\s+/g, '')}`} className="font-mono font-semibold text-[#D92B3A] hover:underline">
+                                {t.ownerPhone}
+                              </a>
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {linkedRest && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInspectTab('menu');
+                                  setInspectRestaurantId(linkedRest.id);
+                                }}
+                                className="rounded-lg border border-[#E6E2DC] px-2.5 py-1 text-xs font-semibold text-[#141210] hover:bg-[#F8F7F4] cursor-pointer"
+                              >
+                                Open Store
+                              </button>
+                            )}
+                            {linkedRest && isSuspended && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  reactivateRestaurant(linkedRest.id);
+                                  updatePartnerTicket(
+                                    t.id,
+                                    'resolved',
+                                    ticketReplyDrafts[t.id] || 'Account reactivated after review. You can go Online now.'
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-3 py-1 text-xs font-semibold text-white hover:bg-[#166534] cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Re-activate Store
+                              </button>
+                            )}
+                            <select
+                              value={t.status}
+                              onChange={(e) =>
+                                updatePartnerTicket(t.id, e.target.value as PartnerTicketStatus, ticketReplyDrafts[t.id])
+                              }
+                              className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1 text-xs font-semibold capitalize"
+                            >
+                              <option value="open">Open</option>
+                              <option value="in_review">In Review</option>
+                              <option value="resolved">Resolved</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDelete({
+                                  title: 'Delete support ticket?',
+                                  message: `Remove ${t.ticketNumber} from ${t.restaurantName} permanently.`,
+                                  onConfirm: () => deletePartnerTicket(t.id),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D92B3A]/30 px-2.5 py-1 text-xs font-semibold text-[#D92B3A] cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Delete
+                            </button>
+                          </div>
+                        </div>
+                        <p className="rounded-xl bg-[#FAF9F7] p-3 text-sm text-[#141210] whitespace-pre-wrap">
+                          {t.message}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            type="text"
+                            value={ticketReplyDrafts[t.id] ?? t.adminReply ?? ''}
+                            onChange={(e) =>
+                              setTicketReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                            }
+                            placeholder="Write reply to restaurant (shown immediately on their Help & Support tab)..."
+                            className="flex-1 min-w-[220px] rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePartnerTicket(
+                                t.id,
+                                t.status === 'resolved' ? 'resolved' : 'in_review',
+                                ticketReplyDrafts[t.id] ?? t.adminReply ?? ''
+                              )
+                            }
+                            className="rounded-lg border border-[#141210] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F8F7F4] cursor-pointer"
+                          >
+                            Send Reply
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePartnerTicket(
+                                t.id,
+                                'resolved',
+                                ticketReplyDrafts[t.id] || t.adminReply || 'Resolved by Zhingat Admin.'
+                              )
+                            }
+                            className="rounded-lg bg-[#15803D] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            Save &amp; Resolve
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             ) : (
-              complaints.map((c) => (
+              <>
+                <h2 className="font-display text-xl font-semibold">Customer complaints ({complaints.length})</h2>
+                {complaints.length === 0 ? (
+                  <div className="rounded-2xl border border-[#E6E2DC] bg-white p-12 text-center text-sm text-[#6B655E]">
+                    No complaints on file.
+                  </div>
+                ) : (
+                  complaints.map((c) => (
                 <div key={c.id} className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -2206,6 +2529,48 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                     </div>
                   </div>
                   <p className="text-sm">{c.description}</p>
+                  {(() => {
+                    const matchedOrder =
+                      (c.orderId && orders.find((o) => o.id === c.orderId)) ||
+                      (c.orderNumber && orders.find((o) => o.orderNumber === c.orderNumber)) ||
+                      null;
+                    if (!matchedOrder) return null;
+                    return (
+                      <div className="rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-semibold text-[#141210]">
+                            Ordered Items · {matchedOrder.restaurantName} ({matchedOrder.orderNumber})
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setDetailOrder(matchedOrder)}
+                            className="font-semibold text-[#D92B3A] hover:underline cursor-pointer"
+                          >
+                            View Full Order
+                          </button>
+                        </div>
+                        <div className="space-y-1">
+                          {matchedOrder.items.map((it, idx) => (
+                            <div key={`${matchedOrder.id}-cmp-${idx}`} className="flex items-center justify-between text-[11px]">
+                              <span className="inline-flex items-center gap-1.5 text-[#141210]">
+                                <VegMark isVeg={it.isVeg} />
+                                <span className="font-medium">{it.quantity}× {it.name}</span>
+                                {it.selectedAddons && it.selectedAddons.length > 0 && (
+                                  <span className="text-[#6B655E]">
+                                    (+ {it.selectedAddons.map((a) => a.name).join(', ')})
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono text-[#6B655E]">₹{it.price * it.quantity}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="border-t border-[#E6E2DC] pt-1 text-[11px] font-semibold text-[#141210]">
+                          Total Paid: ₹{matchedOrder.totalAmount} · {matchedOrder.paymentMethod === 'COD' ? 'Cash (COD)' : matchedOrder.paymentMethod}
+                        </p>
+                      </div>
+                    );
+                  })()}
                   {c.evidenceImage && (
                     <FoodImage src={c.evidenceImage} alt="Complaint proof" className="h-28 w-40 rounded-lg border border-[#E6E2DC] object-cover" />
                   )}
@@ -2252,6 +2617,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   </div>
                 </div>
               ))
+                )}
+              </>
             )}
           </div>
         )}
@@ -3728,6 +4095,104 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
         </div>
       )}
 
+      {/* Suspend Restaurant Reason Modal */}
+      {suspendTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <form onSubmit={handleConfirmSuspend} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#D92B3A]">
+                  <ShieldAlert className="h-4 w-4" />
+                  {suspendTarget.editing ? 'Edit Suspension Reason' : 'Suspend Restaurant'}
+                </p>
+                <h3 className="mt-1 font-display text-lg font-bold text-[#141210]">
+                  {suspendTarget.name}
+                </h3>
+                <p className="mt-0.5 text-xs text-[#6B655E]">
+                  This reason will be shown clearly on the restaurant&apos;s Partner Dashboard so they know why their ID was suspended.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuspendTarget(null)}
+                className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6B655E]">
+                Quick-select reason
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Hygiene or food quality complaints received from customers.',
+                  'Repeated late order preparation or high order cancellation rate.',
+                  'FSSAI / PAN / Bank KYC verification pending or document mismatch.',
+                  'Policy violation or misleading menu pricing/items.',
+                  'Pending settlement or refund dispute under review.',
+                  'Store temporarily closed / unreachable on registered phone.',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setSuspendReason(preset);
+                      setSuspendError('');
+                    }}
+                    className={`rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-medium cursor-pointer transition-colors ${
+                      suspendReason === preset
+                        ? 'border-[#D92B3A] bg-[#FEF2F2] text-[#991B1B]'
+                        : 'border-[#E6E2DC] bg-[#FAF9F7] text-[#141210] hover:bg-[#F0ECE6]'
+                    }`}
+                  >
+                    {preset.split(' ').slice(0, 5).join(' ')}...
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-[#141210]">
+                Reason for suspension <span className="text-[#D92B3A]">*</span>
+              </label>
+              <textarea
+                required
+                rows={3}
+                value={suspendReason}
+                onChange={(e) => {
+                  setSuspendReason(e.target.value);
+                  if (suspendError) setSuspendError('');
+                }}
+                placeholder="Write clear reason (e.g., Multiple missing item complaints on Order #ZHG-7483 — please submit packaging proof to reactivate)..."
+                className="mt-1.5 w-full rounded-xl border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none"
+              />
+              {suspendError && (
+                <p className="mt-1 text-xs font-semibold text-[#D92B3A]">{suspendError}</p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#F0ECE6] pt-3">
+              <button
+                type="button"
+                onClick={() => setSuspendTarget(null)}
+                className="rounded-lg border border-[#E6E2DC] px-4 py-2 text-xs font-semibold text-[#141210] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D92B3A] px-4 py-2 text-xs font-bold text-white hover:bg-[#B91E2C] cursor-pointer"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                {suspendTarget.editing ? 'Save Updated Reason' : 'Confirm Suspend & Notify'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Full Restaurant Bank & Payout Details Modal */}
       {payoutModalData && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -4466,6 +4931,150 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Full Order Details Modal (for Support & Complaint Help) */}
+      {detailOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[#F0ECE6] pb-3">
+              <div>
+                <p className="font-mono text-xs font-bold text-[#D92B3A]">
+                  {detailOrder.orderNumber} · {detailOrder.dateKey}
+                </p>
+                <h3 className="font-display text-lg font-bold text-[#141210]">
+                  {detailOrder.restaurantName}
+                </h3>
+                <p className="text-xs capitalize text-[#6B655E]">
+                  Status: <strong className="text-[#141210]">{detailOrder.status.replace(/_/g, ' ')}</strong> ·{' '}
+                  {detailOrder.paymentMethod === 'COD' ? 'Cash on Delivery (COD)' : detailOrder.paymentMethod}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-xs space-y-1">
+                <p className="font-bold text-[#141210]">Customer</p>
+                <p className="font-semibold">{detailOrder.customerName}</p>
+                <a href={`tel:${detailOrder.customerPhone.replace(/\s+/g, '')}`} className="font-mono font-semibold text-[#D92B3A] hover:underline">
+                  {detailOrder.customerPhone}
+                </a>
+                {detailOrder.customerEmail && <p className="text-[11px] text-[#6B655E]">{detailOrder.customerEmail}</p>}
+                <p className="pt-1 text-[11px] leading-snug text-[#6B655E]">{detailOrder.deliveryAddress}</p>
+              </div>
+              <div className="rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3 text-xs space-y-1">
+                <p className="font-bold text-[#141210]">Restaurant &amp; Rider</p>
+                <p className="font-semibold">{detailOrder.restaurantName}</p>
+                {detailOrder.restaurantPhone && (
+                  <a href={`tel:${detailOrder.restaurantPhone.replace(/\s+/g, '')}`} className="font-mono text-[#141210] hover:underline">
+                    {detailOrder.restaurantPhone}
+                  </a>
+                )}
+                <div className="border-t border-[#E6E2DC] pt-1.5 mt-1.5">
+                  {detailOrder.rider ? (
+                    <>
+                      <p className="text-[11px] font-semibold text-[#15803D]">Rider: {detailOrder.rider.name}</p>
+                      <a href={`tel:${detailOrder.rider.phone.replace(/\s+/g, '')}`} className="font-mono text-[11px] text-[#15803D] hover:underline">
+                        {detailOrder.rider.phone}
+                      </a>
+                    </>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-[#B45309]">Rider: Assigning soon</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[#141210]">
+                Ordered Dishes ({detailOrder.items.reduce((s, i) => s + i.quantity, 0)} items)
+              </p>
+              <div className="divide-y divide-[#F0ECE6] rounded-xl border border-[#E6E2DC] px-3">
+                {detailOrder.items.map((it, idx) => (
+                  <div key={`${detailOrder.id}-modal-${idx}`} className="flex items-start gap-3 py-3 text-xs">
+                    {it.imageUrl && (
+                      <FoodImage src={it.imageUrl} alt={it.name} className="h-12 w-12 shrink-0 rounded-lg object-cover border border-[#E6E2DC]" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="inline-flex items-center gap-1.5 font-semibold text-[#141210]">
+                        <VegMark isVeg={it.isVeg} />
+                        <span>{it.quantity}× {it.name}</span>
+                      </p>
+                      {it.selectedAddons && it.selectedAddons.length > 0 && (
+                        <p className="text-[11px] text-[#6B655E]">
+                          Add-ons: {it.selectedAddons.map((a) => `${a.name} (₹${a.price})`).join(', ')}
+                        </p>
+                      )}
+                      {it.addonNote && (
+                        <p className="text-[11px] italic text-[#B45309]">Cooking note: {it.addonNote}</p>
+                      )}
+                    </div>
+                    <span className="font-mono font-semibold text-[#141210] shrink-0">
+                      ₹{it.price * it.quantity}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {detailOrder.notes && (
+                <p className="rounded-lg bg-[#FFFBEB] px-3 py-2 text-xs text-[#B45309]">
+                  <strong>Order Note:</strong> {detailOrder.notes}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-[#E6E2DC] bg-[#FAF9F7] p-3.5 text-xs tabular-nums">
+              <div className="flex justify-between text-[#6B655E]">
+                <span>Item subtotal</span>
+                <span className="font-mono">₹{detailOrder.subtotal}</span>
+              </div>
+              <div className="flex justify-between text-[#6B655E]">
+                <span>Delivery fee</span>
+                <span className="font-mono">{detailOrder.deliveryFee === 0 ? 'Free' : `₹${detailOrder.deliveryFee}`}</span>
+              </div>
+              {(detailOrder.packagingFee || 0) > 0 && (
+                <div className="flex justify-between text-[#6B655E]">
+                  <span>Packaging charge</span>
+                  <span className="font-mono">₹{detailOrder.packagingFee}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-[#6B655E]">
+                <span>GST / Tax</span>
+                <span className="font-mono">₹{detailOrder.taxAmount}</span>
+              </div>
+              {detailOrder.discountAmount > 0 && (
+                <div className="flex justify-between font-medium text-[#15803D]">
+                  <span>Discount {detailOrder.couponCode ? `(${detailOrder.couponCode})` : ''}</span>
+                  <span className="font-mono">-₹{detailOrder.discountAmount}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-[#E6E2DC] pt-1.5 text-sm font-bold text-[#141210]">
+                <span>Customer Total</span>
+                <span className="font-mono">₹{detailOrder.totalAmount}</span>
+              </div>
+              <div className="flex justify-between border-t border-dashed border-[#E6E2DC] pt-1.5 text-[11px] text-[#6B655E]">
+                <span>Commission: ₹{detailOrder.commissionAmount}</span>
+                <span className="font-semibold text-[#15803D]">Restaurant Payout: ₹{detailOrder.restaurantPayout}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                className="rounded-lg bg-[#141210] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

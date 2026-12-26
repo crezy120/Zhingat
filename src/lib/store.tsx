@@ -30,6 +30,9 @@ import type {
   MenuItem,
   Order,
   OrderStatus,
+  PartnerTicket,
+  PartnerTicketCategory,
+  PartnerTicketStatus,
   PaymentMethod,
   PayoutSettlement,
   Restaurant,
@@ -91,6 +94,7 @@ interface PersistedData {
   customers: CustomerRecord[];
   reviews: Review[];
   complaints: Complaint[];
+  partnerTickets: PartnerTicket[];
   coupons: Coupon[];
   inspirationItems: InspirationItem[];
   adminCredentials: AdminCredentials;
@@ -172,6 +176,7 @@ interface ZhingatContextValue {
   customers: CustomerRecord[];
   reviews: Review[];
   complaints: Complaint[];
+  partnerTickets: PartnerTicket[];
   coupons: Coupon[];
   inspirationItems: InspirationItem[];
   adminEmail: string;
@@ -229,11 +234,20 @@ interface ZhingatContextValue {
   replyToReview: (reviewId: string, reply: string) => void;
   updateComplaintStatus: (complaintId: string, status: ComplaintStatus, resolutionNote?: string) => void;
   issueComplaintRefund: (complaintId: string, refundAmount: number, reason: string) => { ok: boolean; error?: string };
+  submitPartnerTicket: (input: {
+    restaurantId: string;
+    category: PartnerTicketCategory;
+    subject: string;
+    message: string;
+  }) => PartnerTicket | null;
+  updatePartnerTicket: (ticketId: string, status: PartnerTicketStatus, adminReply?: string) => void;
+  deletePartnerTicket: (ticketId: string) => void;
 
   // Admin actions (Full A-to-Z + Delete Anything)
   approveRestaurant: (restaurantId: string) => void;
   rejectRestaurant: (restaurantId: string, reason: string) => void;
-  suspendRestaurant: (restaurantId: string) => void;
+  suspendRestaurant: (restaurantId: string, reason: string) => void;
+  updateSuspensionReason: (restaurantId: string, reason: string) => void;
   reactivateRestaurant: (restaurantId: string) => void;
   deleteRestaurant: (restaurantId: string) => void;
   deleteOrder: (orderId: string) => void;
@@ -276,6 +290,7 @@ const defaultData: PersistedData = {
   customers: [],
   reviews: SEED_REVIEWS,
   complaints: SEED_COMPLAINTS,
+  partnerTickets: [],
   coupons: COUPONS,
   inspirationItems: SEED_INSPIRATION_ITEMS,
   adminCredentials: { email: 'admin@zhingat.in', password: 'admin123' },
@@ -315,6 +330,7 @@ function loadState(): PersistedData {
       customers: Array.isArray(parsed.customers) ? parsed.customers : [],
       reviews: parsed.reviews ? parsed.reviews : defaultData.reviews,
       complaints: parsed.complaints ? parsed.complaints : defaultData.complaints,
+      partnerTickets: Array.isArray(parsed.partnerTickets) ? parsed.partnerTickets : [],
       coupons: (parsed.coupons?.length ? parsed.coupons : defaultData.coupons).map((c) => ({
         ...c,
         singleUsePerUser: c.singleUsePerUser ?? true,
@@ -1504,7 +1520,15 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
       mutateData((prev) => ({
         ...prev,
         restaurants: prev.restaurants.map((r) =>
-          r.id === restaurantId ? { ...r, status: 'approved', rejectionReason: undefined } : r
+          r.id === restaurantId
+            ? {
+                ...r,
+                status: 'approved',
+                rejectionReason: undefined,
+                suspensionReason: undefined,
+                suspendedAt: undefined,
+              }
+            : r
         ),
         notifications: [
           {
@@ -1552,27 +1576,194 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
   );
 
   const suspendRestaurant = useCallback(
-    (restaurantId: string) => {
+    (restaurantId: string, reason: string) => {
+      const rest = data.restaurants.find((r) => r.id === restaurantId);
+      if (!rest) return;
+      const cleanReason = reason.trim() || 'Suspended by Master Admin pending review.';
+      const nowIso = new Date().toISOString();
       mutateData((prev) => ({
         ...prev,
         restaurants: prev.restaurants.map((r) =>
-          r.id === restaurantId ? { ...r, status: 'suspended' } : r
+          r.id === restaurantId
+            ? {
+                ...r,
+                status: 'suspended',
+                isOpen: false,
+                suspensionReason: cleanReason,
+                suspendedAt: nowIso,
+              }
+            : r
         ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-susp`,
+            recipientRole: 'restaurant',
+            restaurantId,
+            title: 'Account Suspended by Master Admin',
+            message: `Reason: ${cleanReason}`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
       }));
-      pushToast('Restaurant Suspended', 'Hidden from customers.', 'default');
+      pushToast('Restaurant Suspended', `${rest.name} hidden from customers. Reason sent to partner.`, 'alert');
     },
-    [mutateData, pushToast]
+    [data.restaurants, mutateData, pushToast]
+  );
+
+  const updateSuspensionReason = useCallback(
+    (restaurantId: string, reason: string) => {
+      const rest = data.restaurants.find((r) => r.id === restaurantId);
+      if (!rest) return;
+      const cleanReason = reason.trim() || 'Suspended by Master Admin pending review.';
+      const nowIso = new Date().toISOString();
+      mutateData((prev) => ({
+        ...prev,
+        restaurants: prev.restaurants.map((r) =>
+          r.id === restaurantId ? { ...r, suspensionReason: cleanReason } : r
+        ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-suspreason`,
+            recipientRole: 'restaurant',
+            restaurantId,
+            title: 'Suspension Reason Updated',
+            message: `Updated reason: ${cleanReason}`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast('Reason Updated', `Updated suspension reason for ${rest.name}.`, 'success');
+    },
+    [data.restaurants, mutateData, pushToast]
   );
 
   const reactivateRestaurant = useCallback(
     (restaurantId: string) => {
+      const rest = data.restaurants.find((r) => r.id === restaurantId);
+      const nowIso = new Date().toISOString();
       mutateData((prev) => ({
         ...prev,
         restaurants: prev.restaurants.map((r) =>
-          r.id === restaurantId ? { ...r, status: 'approved' } : r
+          r.id === restaurantId
+            ? {
+                ...r,
+                status: 'approved',
+                suspensionReason: undefined,
+                suspendedAt: undefined,
+                rejectionReason: undefined,
+              }
+            : r
         ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-react`,
+            recipientRole: 'restaurant',
+            restaurantId,
+            title: 'Account Reactivated & Live!',
+            message: rest
+              ? `${rest.name} is back live on the customer app. You can go Online and accept orders.`
+              : 'Your restaurant is back live on the customer app.',
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
       }));
       pushToast('Restaurant Reactivated', 'Live again on the customer app.', 'success');
+    },
+    [data.restaurants, mutateData, pushToast]
+  );
+
+  const submitPartnerTicket = useCallback(
+    (input: {
+      restaurantId: string;
+      category: PartnerTicketCategory;
+      subject: string;
+      message: string;
+    }) => {
+      const rest = data.restaurants.find((r) => r.id === input.restaurantId);
+      if (!rest) return null;
+      const nowIso = new Date().toISOString();
+      const ticket: PartnerTicket = {
+        id: `tkt-${Date.now()}`,
+        ticketNumber: `HLP-${Math.floor(1000 + Math.random() * 9000)}`,
+        restaurantId: rest.id,
+        restaurantName: rest.name,
+        ownerName: rest.ownerName,
+        ownerPhone: rest.ownerPhone,
+        ownerEmail: rest.ownerEmail,
+        category: input.category,
+        subject: input.subject.trim() || input.category,
+        message: input.message.trim(),
+        status: 'open',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      mutateData((prev) => ({
+        ...prev,
+        partnerTickets: [ticket, ...(prev.partnerTickets || [])],
+        notifications: [
+          {
+            id: `notif-${Date.now()}-tkt`,
+            recipientRole: 'admin',
+            title: `Partner ${input.category === 'Suspension appeal' ? 'Appeal' : 'Help'}: ${rest.name}`,
+            message: `${ticket.ticketNumber} · ${ticket.subject}`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast('Support request sent', `Ticket ${ticket.ticketNumber} sent to Zhingat Admin.`, 'success');
+      return ticket;
+    },
+    [data.restaurants, mutateData, pushToast]
+  );
+
+  const updatePartnerTicket = useCallback(
+    (ticketId: string, status: PartnerTicketStatus, adminReply?: string) => {
+      const existing = data.partnerTickets.find((t) => t.id === ticketId);
+      if (!existing) return;
+      const nowIso = new Date().toISOString();
+      const cleanReply = typeof adminReply === 'string' ? adminReply.trim() : existing.adminReply;
+      mutateData((prev) => ({
+        ...prev,
+        partnerTickets: (prev.partnerTickets || []).map((t) =>
+          t.id === ticketId
+            ? { ...t, status, adminReply: cleanReply || undefined, updatedAt: nowIso }
+            : t
+        ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-tktrep`,
+            recipientRole: 'restaurant',
+            restaurantId: existing.restaurantId,
+            title: `Support Reply (${existing.ticketNumber})`,
+            message: cleanReply
+              ? `Status: ${status.replace('_', ' ')} — ${cleanReply}`
+              : `Your help ticket status is now ${status.replace('_', ' ')}.`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast('Ticket updated', `${existing.ticketNumber} marked ${status.replace('_', ' ')}.`, 'success');
+    },
+    [data.partnerTickets, mutateData, pushToast]
+  );
+
+  const deletePartnerTicket = useCallback(
+    (ticketId: string) => {
+      mutateData((prev) => ({
+        ...prev,
+        partnerTickets: (prev.partnerTickets || []).filter((t) => t.id !== ticketId),
+      }));
+      pushToast('Ticket deleted', 'Support ticket removed permanently.', 'default');
     },
     [mutateData, pushToast]
   );
@@ -1958,6 +2149,7 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     customers: data.customers,
     reviews: data.reviews,
     complaints: data.complaints,
+    partnerTickets: data.partnerTickets,
     coupons: data.coupons,
     inspirationItems: data.inspirationItems,
     adminEmail: data.adminCredentials.email,
@@ -1994,9 +2186,13 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     replyToReview,
     updateComplaintStatus,
     issueComplaintRefund,
+    submitPartnerTicket,
+    updatePartnerTicket,
+    deletePartnerTicket,
     approveRestaurant,
     rejectRestaurant,
     suspendRestaurant,
+    updateSuspensionReason,
     reactivateRestaurant,
     deleteRestaurant,
     deleteOrder,
