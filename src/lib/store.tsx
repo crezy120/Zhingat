@@ -36,6 +36,7 @@ import type {
   PaymentMethod,
   PayoutSettlement,
   Restaurant,
+  RestaurantSchedule,
   Review,
   SavedAddress,
   StoreConfig,
@@ -254,6 +255,8 @@ interface ZhingatContextValue {
   deleteReview: (reviewId: string) => void;
   deleteComplaint: (complaintId: string) => void;
   deletePayout: (payoutId: string) => void;
+  clearAllPayouts: () => void;
+  resetTestData: () => void;
   deleteCustomer: (customerId: string) => void;
   adjustPayout: (payoutId: string, adjustmentAmount: number, remark: string) => void;
   settlePayout: (payoutId: string) => void;
@@ -403,6 +406,130 @@ export function calculatePrepTimeMins(items: { quantity: number }[], subtotal: n
   return 15;
 }
 
+export const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+export function formatTime12h(hhmm: string): string {
+  const [hStr, mStr] = (hhmm || '00:00').split(':');
+  const h24 = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h24) || Number.isNaN(m)) return hhmm;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatScheduleSummary(schedule?: RestaurantSchedule): string {
+  if (!schedule) return '10:00 AM – 11:00 PM';
+  const range = `${formatTime12h(schedule.openTime)} – ${formatTime12h(schedule.closeTime)}`;
+  const closed = (schedule.closedDays || []).sort((a, b) => a - b);
+  if (closed.length === 0) return range;
+  if (closed.length === 7) return 'Closed all week';
+  return `${range} · Closed ${closed.map((d) => DAY_LABELS[d]).join(', ')}`;
+}
+
+function parseHhMmToMins(hhmm: string): number {
+  const [hStr, mStr] = (hhmm || '00:00').split(':');
+  const h = Math.max(0, Math.min(23, Number(hStr) || 0));
+  const m = Math.max(0, Math.min(59, Number(mStr) || 0));
+  return h * 60 + m;
+}
+
+export function evaluateRestaurantSchedule(
+  schedule?: RestaurantSchedule,
+  now: Date = new Date()
+): {
+  shouldBeOpen: boolean;
+  isClosedDay: boolean;
+  slotKey: string;
+  statusText: string;
+  closedWindowText: string;
+} {
+  if (!schedule) {
+    return {
+      shouldBeOpen: true,
+      isClosedDay: false,
+      slotKey: 'none',
+      statusText: 'Auto-schedule off (manual Online/Offline)',
+      closedWindowText: 'Not configured',
+    };
+  }
+
+  const day = now.getDay();
+  const dateKey = formatDateKey(0);
+  const closedDays = schedule.closedDays || [];
+  const openMins = parseHhMmToMins(schedule.openTime);
+  const closeMins = parseHhMmToMins(schedule.closeTime);
+  const curMins = now.getHours() * 60 + now.getMinutes();
+
+  const closedWindowText = `Closed daily ${formatTime12h(schedule.closeTime)} – ${formatTime12h(schedule.openTime)}`;
+
+  if (closedDays.length >= 7) {
+    return {
+      shouldBeOpen: false,
+      isClosedDay: true,
+      slotKey: `${dateKey}:all-closed`,
+      statusText: 'All 7 days marked closed — shop stays Offline',
+      closedWindowText,
+    };
+  }
+
+  const isClosedDay = closedDays.includes(day);
+
+  // Determine next open day label when closed
+  const findNextOpenDayLabel = (startOffset: number) => {
+    for (let i = startOffset; i <= 7; i++) {
+      const nextDay = (day + i) % 7;
+      if (!closedDays.includes(nextDay)) {
+        if (i === 0) return 'today';
+        if (i === 1) return 'tomorrow';
+        return DAY_LABELS[nextDay];
+      }
+    }
+    return 'next scheduled day';
+  };
+
+  if (isClosedDay) {
+    const nextLbl = findNextOpenDayLabel(1);
+    return {
+      shouldBeOpen: false,
+      isClosedDay: true,
+      slotKey: `${dateKey}:off`,
+      statusText: `Weekly off (${DAY_LABELS[day]}) · Auto-opens ${nextLbl} at ${formatTime12h(schedule.openTime)}`,
+      closedWindowText,
+    };
+  }
+
+  let isInsideOpenSlot = false;
+  if (openMins === closeMins) {
+    isInsideOpenSlot = true; // 24-hour open
+  } else if (openMins < closeMins) {
+    isInsideOpenSlot = curMins >= openMins && curMins < closeMins;
+  } else {
+    // Overnight schedule e.g. 18:00 -> 02:00
+    isInsideOpenSlot = curMins >= openMins || curMins < closeMins;
+  }
+
+  const slotKey = `${dateKey}:${isInsideOpenSlot ? 'open' : 'closed'}:${schedule.openTime}-${schedule.closeTime}`;
+  if (isInsideOpenSlot) {
+    return {
+      shouldBeOpen: true,
+      isClosedDay: false,
+      slotKey,
+      statusText: `Open slot active · Auto-closes at ${formatTime12h(schedule.closeTime)}`,
+      closedWindowText,
+    };
+  }
+
+  const nextLbl = curMins < openMins ? 'today' : findNextOpenDayLabel(1);
+  return {
+    shouldBeOpen: false,
+    isClosedDay: false,
+    slotKey,
+    statusText: `Closed time slot · Auto-opens ${nextLbl} at ${formatTime12h(schedule.openTime)}`,
+    closedWindowText,
+  };
+}
+
 const ZhingatContext = createContext<ZhingatContextValue | null>(null);
 
 export function ZhingatProvider({ children }: { children: React.ReactNode }) {
@@ -449,6 +576,85 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     },
     [persistAndBroadcast]
   );
+
+  // Automatic restaurant opening/closing scheduler (checks every 30s + immediately on load/change)
+  useEffect(() => {
+    const runScheduleCheck = () => {
+      const now = new Date();
+      setData((prev) => {
+        let changed = false;
+        const nextNotifications = [...prev.notifications];
+        const toastQueue: { title: string; message: string; tone: ToastItem['tone'] }[] = [];
+
+        const nextRestaurants = prev.restaurants.map((r) => {
+          if (r.status !== 'approved' || !r.schedule?.enabled) return r;
+          const ev = evaluateRestaurantSchedule(r.schedule, now);
+          if (r.schedule.lastAutoKey === ev.slotKey) return r;
+
+          changed = true;
+          const nextState: 'open' | 'closed' = ev.shouldBeOpen ? 'open' : 'closed';
+          const wasOpen = r.isOpen;
+          const updatedRest: Restaurant = {
+            ...r,
+            isOpen: ev.shouldBeOpen,
+            schedule: {
+              ...r.schedule,
+              lastAutoState: nextState,
+              lastAutoKey: ev.slotKey,
+            },
+          };
+
+          if (wasOpen !== ev.shouldBeOpen) {
+            const title = ev.shouldBeOpen
+              ? `${r.name} is Now Online!`
+              : `${r.name} Auto-Closed (Offline)`;
+            const message = ev.shouldBeOpen
+              ? `Scheduled open time (${formatTime12h(r.schedule.openTime)}) reached. Your shop is live for orders.`
+              : ev.isClosedDay
+              ? `Today (${DAY_LABELS[now.getDay()]}) is your weekly off day. Orders paused until next open slot.`
+              : `Scheduled closing time (${formatTime12h(r.schedule.closeTime)}) reached. Orders paused until ${formatTime12h(r.schedule.openTime)}.`;
+
+            nextNotifications.unshift({
+              id: `notif-${Date.now()}-${r.id}-sched`,
+              recipientRole: 'restaurant',
+              restaurantId: r.id,
+              title,
+              message,
+              isRead: false,
+              createdAt: now.toISOString(),
+            });
+
+            if (session?.role === 'restaurant' && session.restaurantId === r.id) {
+              toastQueue.push({
+                title,
+                message,
+                tone: ev.shouldBeOpen ? 'success' : 'default',
+              });
+            }
+          }
+          return updatedRest;
+        });
+
+        if (!changed) return prev;
+        const next: PersistedData = {
+          ...prev,
+          restaurants: nextRestaurants,
+          notifications: nextNotifications.slice(0, 80),
+        };
+        persistAndBroadcast(next);
+        if (toastQueue.length > 0) {
+          window.setTimeout(() => {
+            toastQueue.forEach((t) => pushToast(t.title, t.message, t.tone));
+          }, 0);
+        }
+        return next;
+      });
+    };
+
+    runScheduleCheck();
+    const timer = window.setInterval(runScheduleCheck, 30000);
+    return () => window.clearInterval(timer);
+  }, [persistAndBroadcast, pushToast, session?.restaurantId, session?.role]);
 
   useEffect(() => {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -1782,11 +1988,34 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
 
   const deleteOrder = useCallback(
     (orderId: string) => {
-      mutateData((prev) => ({
-        ...prev,
-        orders: prev.orders.filter((o) => o.id !== orderId),
-      }));
-      pushToast('Order Deleted', 'Order record removed permanently.', 'default');
+      mutateData((prev) => {
+        const target = prev.orders.find((o) => o.id === orderId);
+        let nextPayouts = prev.payouts;
+        if (target && target.status !== 'cancelled') {
+          nextPayouts = prev.payouts
+            .map((p) => {
+              if (p.restaurantId !== target.restaurantId || p.dateKey !== target.dateKey) return p;
+              const nextCount = Math.max(0, p.orderCount - 1);
+              const nextGross = Math.max(0, p.grossSales - target.subtotal);
+              const nextComm = Math.max(0, p.commissionDeducted - target.commissionAmount);
+              const adj = p.adjustmentAmount || 0;
+              return {
+                ...p,
+                orderCount: nextCount,
+                grossSales: nextGross,
+                commissionDeducted: nextComm,
+                netPayout: Math.max(0, nextGross - nextComm + adj),
+              };
+            })
+            .filter((p) => p.orderCount > 0 || p.grossSales > 0);
+        }
+        return {
+          ...prev,
+          orders: prev.orders.filter((o) => o.id !== orderId),
+          payouts: nextPayouts,
+        };
+      });
+      pushToast('Order Deleted', 'Order removed and matching GMV/payout updated.', 'default');
     },
     [mutateData, pushToast]
   );
@@ -1819,10 +2048,31 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         payouts: prev.payouts.filter((p) => p.id !== payoutId),
       }));
-      pushToast('Payout deleted', 'Settlement record removed permanently.', 'default');
+      pushToast('Payout deleted', 'Settlement record removed and GMV updated.', 'default');
     },
     [mutateData, pushToast]
   );
+
+  const clearAllPayouts = useCallback(() => {
+    mutateData((prev) => ({
+      ...prev,
+      payouts: [],
+    }));
+    pushToast('All payouts cleared', 'Platform GMV reset to ₹0.', 'success');
+  }, [mutateData, pushToast]);
+
+  const resetTestData = useCallback(() => {
+    mutateData((prev) => ({
+      ...prev,
+      orders: [],
+      payouts: [],
+      complaints: [],
+      partnerTickets: [],
+      reviews: [],
+      notifications: [],
+    }));
+    pushToast('Test data cleared', 'Orders, payouts, GMV (₹0), reviews & complaints cleared.', 'success');
+  }, [mutateData, pushToast]);
 
   const deleteCustomer = useCallback(
     (customerId: string) => {
@@ -2199,6 +2449,8 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     deleteReview,
     deleteComplaint,
     deletePayout,
+    clearAllPayouts,
+    resetTestData,
     deleteCustomer,
     adjustPayout,
     settlePayout,

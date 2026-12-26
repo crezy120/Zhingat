@@ -24,6 +24,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { compressImageFile } from '../lib/media';
 import { useZhingat } from '../lib/store';
 import type {
   ComplaintCategory,
@@ -535,12 +536,16 @@ export function CustomerApp({ onNavigatePartner, onOpenSecretAdmin }: CustomerAp
     setComplaintEvidence(undefined);
   };
 
-  const handleEvidenceFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleEvidenceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setComplaintEvidence(String(reader.result));
-    reader.readAsDataURL(file);
+    if (file.size > 6 * 1024 * 1024) {
+      pushToast('File too large', 'Upload a photo smaller than 6 MB.', 'default');
+      return;
+    }
+    const res = await compressImageFile(file, { maxWidth: 800, maxHeight: 800, targetMaxKb: 40 });
+    setComplaintEvidence(res.dataUrl);
+    pushToast('Proof photo attached', `Auto-compressed to ${res.compressedKb} KB (${res.savedPercent}% saved).`, 'success');
   };
 
   const handleAddAddressSubmit = (e: React.FormEvent) => {

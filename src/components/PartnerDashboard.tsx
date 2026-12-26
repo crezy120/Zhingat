@@ -54,9 +54,17 @@ import {
 } from 'recharts';
 import partnerHeroTable from '../assets/images/partner_hero_table_1798124562851.jpg';
 import partnerOnboardingThumb from '../assets/images/partner_onboarding_thumb_1798124563522.jpg';
+import { compressImageFile, getImageStorageLabel } from '../lib/media';
 import { formatDateKey, IMAGES } from '../lib/seed';
 import { playOrderChime, unlockAudio } from '../lib/sound';
-import { calculatePrepTimeMins, useZhingat } from '../lib/store';
+import {
+  calculatePrepTimeMins,
+  DAY_LABELS,
+  evaluateRestaurantSchedule,
+  formatScheduleSummary,
+  formatTime12h,
+  useZhingat,
+} from '../lib/store';
 import type { MenuAddon, MenuItem, Order, OrderItem, OrderStatus, PartnerTicketCategory } from '../types/zhingat';
 import { FoodImage } from './FoodImage';
 import { VegMark } from './VegMark';
@@ -195,24 +203,28 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     regBankHolder.trim().length > 0 &&
     !isBankNameVerified;
 
-  const handleDocUpload = (
+  const handleDocUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     onUrl: (url: string) => void,
     onName: (name: string) => void
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      pushToast('File too large', 'Please upload an image or PDF smaller than 3 MB.', 'alert');
+    if (file.size > 6 * 1024 * 1024) {
+      pushToast('File too large', 'Please upload an image or PDF smaller than 6 MB.', 'alert');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      onUrl(String(reader.result));
-      onName(file.name);
-      setRegError('');
-    };
-    reader.readAsDataURL(file);
+    const res = await compressImageFile(file, { maxWidth: 1000, maxHeight: 1000, targetMaxKb: 75 });
+    onUrl(res.dataUrl);
+    onName(file.name);
+    setRegError('');
+    if (res.format !== 'original') {
+      pushToast(
+        'Document compressed',
+        `${file.name}: ${res.originalKb} KB → ${res.compressedKb} KB (${res.savedPercent}% saved).`,
+        'success'
+      );
+    }
   };
 
   // Dashboard
@@ -287,6 +299,10 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const [profileBankBranch, setProfileBankBranch] = useState('');
   const [profileUpi, setProfileUpi] = useState('');
   const [profilePureVeg, setProfilePureVeg] = useState(false);
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedOpenTime, setSchedOpenTime] = useState('11:00');
+  const [schedCloseTime, setSchedCloseTime] = useState('23:00');
+  const [schedClosedDays, setSchedClosedDays] = useState<number[]>([]);
 
   useEffect(() => {
     if (partnerRestaurant) {
@@ -307,6 +323,10 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
       setProfileBankBranch(partnerRestaurant.bankBranch || '');
       setProfileUpi(partnerRestaurant.upiId || '');
       setProfilePureVeg(Boolean(partnerRestaurant.isPureVeg));
+      setSchedEnabled(Boolean(partnerRestaurant.schedule?.enabled));
+      setSchedOpenTime(partnerRestaurant.schedule?.openTime || '11:00');
+      setSchedCloseTime(partnerRestaurant.schedule?.closeTime || '23:00');
+      setSchedClosedDays(Array.isArray(partnerRestaurant.schedule?.closedDays) ? partnerRestaurant.schedule.closedDays : []);
     }
   }, [partnerRestaurant]);
 
@@ -788,11 +808,17 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2.5 * 1024 * 1024) {
-      pushToast('Image too large', 'Upload an image smaller than 2.5 MB.', 'default');
+    if (file.size > 6 * 1024 * 1024) {
+      pushToast('Image too large', 'Upload an image smaller than 6 MB.', 'default');
       return;
     }
-    setter(await readFileAsDataUrl(file));
+    const res = await compressImageFile(file, { maxWidth: 800, maxHeight: 800, targetMaxKb: 40 });
+    setter(res.dataUrl);
+    pushToast(
+      'Image auto-compressed',
+      `${res.originalKb} KB → ${res.compressedKb} KB (${res.savedPercent}% saved, ${res.format.toUpperCase()}).`,
+      'success'
+    );
   };
 
   const handleExportCsv = () => {
@@ -1320,13 +1346,27 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                     </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-4 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-3">
-                  <FoodImage src={regCover} alt="Cover" className="h-16 w-24 rounded-lg object-cover" />
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D92B3A] cursor-pointer">
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    <span>Upload cover photo</span>
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setRegCover)} />
-                  </label>
+                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-3">
+                  <FoodImage src={regCover} alt="Cover" className="h-16 w-24 shrink-0 rounded-lg object-cover" />
+                  <div className="min-w-[180px] flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer">
+                        <ImagePlus className="h-3 w-3" />
+                        <span>Upload cover (Auto-KB)</span>
+                        <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setRegCover)} />
+                      </label>
+                      <span className="text-[10px] font-mono text-[#6B655E]">
+                        {getImageStorageLabel(regCover)}
+                      </span>
+                    </div>
+                    <input
+                      type="url"
+                      value={regCover.startsWith('data:') ? '' : regCover}
+                      onChange={(e) => e.target.value && setRegCover(e.target.value.trim())}
+                      placeholder="Recommended: paste image URL (0 KB DB)..."
+                      className="block w-full rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-[11px]"
+                    />
+                  </div>
                 </div>
                 {regError && (
                   <div className="flex items-start gap-2 rounded-lg border border-[#D92B3A]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#D92B3A]">
@@ -2311,16 +2351,21 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                   <div className="flex flex-wrap items-center gap-4 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-4">
                     <FoodImage src={dishImage} alt="Preview" className="h-20 w-24 rounded-lg object-cover" />
                     <div className="flex-1 space-y-2">
-                      <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
-                        <ImagePlus className="h-3.5 w-3.5" />
-                        <span>Upload food photo</span>
-                        <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setDishImage)} />
-                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          <span>Upload food photo (Auto-KB)</span>
+                          <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setDishImage)} />
+                        </label>
+                        <span className="text-[11px] font-mono text-[#6B655E]">
+                          {getImageStorageLabel(dishImage)}
+                        </span>
+                      </div>
                       <input
                         type="text"
                         value={dishImage.startsWith('data:') ? '' : dishImage}
-                        onChange={(e) => e.target.value && setDishImage(e.target.value)}
-                        placeholder="Or paste image URL..."
+                        onChange={(e) => e.target.value && setDishImage(e.target.value.trim())}
+                        placeholder="Recommended: paste direct image URL (0 KB in DB)..."
                         className="block w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs"
                       />
                     </div>
@@ -3373,11 +3418,22 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const nextSchedule = {
+                  enabled: schedEnabled,
+                  openTime: schedOpenTime || '11:00',
+                  closeTime: schedCloseTime || '23:00',
+                  closedDays: [...schedClosedDays].sort((a, b) => a - b),
+                  lastAutoState: undefined,
+                  lastAutoKey: undefined,
+                };
+                const evalNow = schedEnabled ? evaluateRestaurantSchedule(nextSchedule, new Date()) : null;
                 updateRestaurantProfile(partnerRestaurant.id, {
                   name: profileName,
                   ownerPhone: profilePhone,
                   address: profileAddr,
-                  openingHours: profileHours,
+                  openingHours: schedEnabled ? formatScheduleSummary(nextSchedule) : profileHours,
+                  schedule: nextSchedule,
+                  ...(schedEnabled && evalNow ? { isOpen: evalNow.shouldBeOpen } : {}),
                   deliveryTimeMins: Number(profileTime) || partnerRestaurant.deliveryTimeMins,
                   costForTwo: Number(profileCost) || partnerRestaurant.costForTwo,
                   coverImage: profileCover,
@@ -3450,13 +3506,132 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                     </div>
                   </div>
                 </div>
-                <div className="mt-4 flex items-center gap-4 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-3">
-                  <FoodImage src={profileCover} alt="Cover" className="h-16 w-24 rounded-lg object-cover" />
-                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D92B3A] cursor-pointer">
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    <span>Change cover photo</span>
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setProfileCover)} />
+                <div className="mt-4 flex flex-wrap items-center gap-4 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-3">
+                  <FoodImage src={profileCover} alt="Cover" className="h-16 w-24 shrink-0 rounded-lg object-cover" />
+                  <div className="min-w-[200px] flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>Upload cover photo (Auto-KB)</span>
+                        <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e, setProfileCover)} />
+                      </label>
+                      <span className="text-[11px] font-mono text-[#6B655E]">
+                        {getImageStorageLabel(profileCover)}
+                      </span>
+                    </div>
+                    <input
+                      type="url"
+                      value={profileCover.startsWith('data:') ? '' : profileCover}
+                      onChange={(e) => e.target.value && setProfileCover(e.target.value.trim())}
+                      placeholder="Recommended: paste direct image URL (0 KB in database)..."
+                      className="block w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Automatic Time-Slot & Weekly Off Schedule */}
+              <div className="border-t border-[#F0ECE6] pt-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="inline-flex items-center gap-2 font-display text-lg font-bold text-[#141210]">
+                      <Clock className="h-4 w-4 text-[#D92B3A]" />
+                      Auto-Schedule: Opening Slot &amp; Weekly Off Days
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#6B655E]">
+                      Set when your kitchen opens/closes and which days are off. Your shop will automatically switch Online/Offline and notify you.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 rounded-lg border border-[#E6E2DC] bg-[#FAF9F7] px-3 py-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={schedEnabled}
+                      onChange={(e) => setSchedEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-[#D92B3A]"
+                    />
+                    <span>{schedEnabled ? 'Auto-Schedule ON' : 'Auto-Schedule OFF'}</span>
                   </label>
+                </div>
+
+                <div className={`space-y-4 rounded-2xl border p-4 ${schedEnabled ? 'border-[#15803D]/30 bg-[#F0FDF4]/50' : 'border-[#E6E2DC] bg-[#FAF9F7]'}`}>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="text-xs font-semibold text-[#141210]">Daily Open Time (Auto Online)</label>
+                      <input
+                        type="time"
+                        value={schedOpenTime}
+                        onChange={(e) => setSchedOpenTime(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-[#141210]">Daily Close Time (Auto Offline)</label>
+                      <input
+                        type="time"
+                        value={schedCloseTime}
+                        onChange={(e) => setSchedCloseTime(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141210]">
+                      Select Weekly Off Days (Tap days your shop stays closed)
+                    </label>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {DAY_LABELS.map((label, dayIdx) => {
+                        const isOff = schedClosedDays.includes(dayIdx);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() =>
+                              setSchedClosedDays((prev) =>
+                                prev.includes(dayIdx)
+                                  ? prev.filter((d) => d !== dayIdx)
+                                  : [...prev, dayIdx]
+                              )
+                            }
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                              isOff
+                                ? 'border-[#D92B3A] bg-[#D92B3A] text-white'
+                                : 'border-[#E6E2DC] bg-white text-[#141210] hover:border-[#15803D] hover:text-[#15803D]'
+                            }`}
+                          >
+                            {label} {isOff ? '· OFF' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const preview = evaluateRestaurantSchedule(
+                      {
+                        enabled: schedEnabled,
+                        openTime: schedOpenTime,
+                        closeTime: schedCloseTime,
+                        closedDays: schedClosedDays,
+                      },
+                      new Date()
+                    );
+                    return (
+                      <div className="rounded-xl border border-[#E6E2DC] bg-white px-3.5 py-2.5 text-xs space-y-1">
+                        <p className="font-semibold text-[#141210]">
+                          Closed daily: <span className="font-mono text-[#D92B3A]">{formatTime12h(schedCloseTime)} → {formatTime12h(schedOpenTime)}</span>
+                          {schedClosedDays.length > 0 && (
+                            <span className="ml-2 text-[#6B655E]">
+                              · Weekly off: {schedClosedDays.sort((a, b) => a - b).map((d) => DAY_LABELS[d]).join(', ')}
+                            </span>
+                          )}
+                        </p>
+                        <p className={preview.shouldBeOpen ? 'font-medium text-[#15803D]' : 'font-medium text-[#B45309]'}>
+                          {schedEnabled ? preview.statusText : 'Turn ON Auto-Schedule above and click Save to automate Online/Offline + alerts.'}
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

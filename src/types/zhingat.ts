@@ -27,6 +27,15 @@ export type ComplaintCategory =
   | 'Payment or refund'
   | 'Other';
 
+export interface RestaurantSchedule {
+  enabled: boolean;
+  openTime: string; // "HH:mm" e.g. "11:00"
+  closeTime: string; // "HH:mm" e.g. "23:00" (supports overnight shifts)
+  closedDays: number[]; // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+  lastAutoState?: 'open' | 'closed';
+  lastAutoKey?: string;
+}
+
 export interface Restaurant {
   id: string;
   name: string;
@@ -70,6 +79,7 @@ export interface Restaurant {
   commissionRate: number;
   offerText?: string;
   openingHours?: string;
+  schedule?: RestaurantSchedule;
   createdAt: string;
 }
 

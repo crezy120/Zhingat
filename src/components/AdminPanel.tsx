@@ -39,6 +39,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { compressImageFile, getImageStorageLabel } from '../lib/media';
 import { formatDateKey, IMAGES } from '../lib/seed';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { useZhingat } from '../lib/store';
@@ -145,6 +146,8 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     updatePartnerTicket,
     deletePartnerTicket,
     deletePayout,
+    clearAllPayouts,
+    resetTestData,
     deleteCustomer,
     adjustPayout,
     settlePayout,
@@ -577,16 +580,20 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     setRejectModalId(null);
   };
 
-  const handleHeroUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleHeroUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2.5 * 1024 * 1024) {
-      pushToast('File too large', 'Upload an image under 2.5 MB.', 'default');
+    if (file.size > 6 * 1024 * 1024) {
+      pushToast('File too large', 'Upload an image under 6 MB.', 'default');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => setCms((prev) => ({ ...prev, heroImage: String(reader.result) }));
-    reader.readAsDataURL(file);
+    const res = await compressImageFile(file, { maxWidth: 1200, maxHeight: 700, targetMaxKb: 65 });
+    setCms((prev) => ({ ...prev, heroImage: res.dataUrl }));
+    pushToast(
+      'Hero banner compressed',
+      `${res.originalKb} KB → ${res.compressedKb} KB (${res.savedPercent}% saved, ${res.format.toUpperCase()}).`,
+      'success'
+    );
   };
 
   const handleSaveCms = (e: React.FormEvent) => {
@@ -594,14 +601,18 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     updateStoreConfig(cms);
   };
 
-  const readImageFile = (file: File, onDone: (dataUrl: string) => void) => {
-    if (file.size > 2.5 * 1024 * 1024) {
-      pushToast('File too large', 'Upload an image under 2.5 MB.', 'default');
+  const readImageFile = async (file: File, onDone: (dataUrl: string) => void) => {
+    if (file.size > 6 * 1024 * 1024) {
+      pushToast('File too large', 'Upload an image under 6 MB.', 'default');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => onDone(String(reader.result));
-    reader.readAsDataURL(file);
+    const res = await compressImageFile(file, { maxWidth: 800, maxHeight: 800, targetMaxKb: 40 });
+    onDone(res.dataUrl);
+    pushToast(
+      'Image auto-compressed',
+      `${res.originalKb} KB → ${res.compressedKb} KB (${res.savedPercent}% saved, ${res.format.toUpperCase()}).`,
+      'success'
+    );
   };
 
   const openAddDish = (restaurantId: string) => {
@@ -1184,10 +1195,21 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
             <p className="text-xs text-[#6B655E]">Open Complaints</p>
             <p className="mt-2 font-mono text-2xl font-bold text-[#B45309] tabular-nums">{totals.openComplaints}</p>
           </div>
-          <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
+          <button
+            type="button"
+            onClick={() => {
+              setInspectRestaurantId(null);
+              setTab('payouts');
+            }}
+            className="rounded-2xl border border-[#E6E2DC] bg-white p-5 text-left hover:border-[#D92B3A]/40 transition-colors cursor-pointer"
+            title="Click to view or clear payout records"
+          >
             <p className="text-xs text-[#6B655E]">Platform GMV</p>
             <p className="mt-2 font-mono text-2xl font-bold tabular-nums">₹{totals.gmv.toLocaleString('en-IN')}</p>
-          </div>
+            {totals.gmv > 0 && (
+              <p className="mt-1 text-[10px] font-semibold text-[#D92B3A]">Manage / clear in Payouts →</p>
+            )}
+          </button>
           <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5">
             <p className="text-xs text-[#6B655E]">Live Restaurants</p>
             <p className="mt-2 font-mono text-2xl font-bold tabular-nums">{totals.approvedCount}</p>
@@ -2879,7 +2901,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   Deduct refunds/missing items with remarks, inspect bank details, settle, or remove records.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input type="date" value={payoutFilterDate} onChange={(e) => setPayoutFilterDate(e.target.value)} className="rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs font-mono" />
                 {payoutFilterDate && (
                   <button
@@ -2888,6 +2910,21 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                     className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6B655E] hover:text-[#141210] cursor-pointer"
                   >
                     Clear
+                  </button>
+                )}
+                {payouts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmDelete({
+                        title: 'Clear all payout records & reset GMV to ₹0?',
+                        message: `This will remove all ${payouts.length} payout record(s) and reset Platform GMV to ₹0. Your restaurants, menus, and settings stay safe.`,
+                        onConfirm: () => clearAllPayouts(),
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#D92B3A]/35 bg-[#FEF2F2] px-3 py-1.5 text-xs font-semibold text-[#D92B3A] hover:bg-[#FEE2E2] cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Clear All Payouts (Reset ₹0)
                   </button>
                 )}
               </div>
@@ -3530,16 +3567,23 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                           />
                         ))}
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
                         {bnr.imageUrl && (
                           <FoodImage
                             src={bnr.imageUrl}
                             alt={bnr.title}
-                            className="h-9 w-9 rounded-lg object-cover border border-[#E6E2DC]"
+                            className="h-9 w-9 shrink-0 rounded-lg object-cover border border-[#E6E2DC]"
                           />
                         )}
-                        <label className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer">
-                          <ImagePlus className="h-3 w-3" /> Upload Photo
+                        <input
+                          type="url"
+                          value={bnr.imageUrl && bnr.imageUrl.startsWith('data:') ? '' : bnr.imageUrl || ''}
+                          onChange={(e) => updateCmsBanner(bnr.id, { imageUrl: e.target.value.trim() })}
+                          placeholder="Paste image URL (recommended, 0 KB DB)..."
+                          className="min-w-[180px] flex-1 max-w-xs rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-[11px]"
+                        />
+                        <label className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap">
+                          <ImagePlus className="h-3 w-3" /> Upload (Auto-KB)
                           <input
                             type="file"
                             accept="image/*"
@@ -3550,6 +3594,11 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                             }}
                           />
                         </label>
+                        {bnr.imageUrl && (
+                          <span className="text-[10px] font-mono text-[#6B655E] whitespace-nowrap">
+                            {getImageStorageLabel(bnr.imageUrl)}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -3646,16 +3695,21 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
               <div className="flex flex-wrap items-center gap-4 rounded-xl border border-[#E6E2DC] bg-[#F8F7F4] p-4">
                 <FoodImage src={cms.heroImage} alt="Hero banner preview" className="h-24 w-40 rounded-lg object-cover" />
                 <div className="flex-1 space-y-2">
-                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    <span>Upload new hero banner</span>
-                    <input type="file" accept="image/*" className="hidden" onChange={handleHeroUpload} />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      <span>Upload hero banner (Auto-compress)</span>
+                      <input type="file" accept="image/*" className="hidden" onChange={handleHeroUpload} />
+                    </label>
+                    <span className="text-[11px] font-mono text-[#6B655E]">
+                      {getImageStorageLabel(cms.heroImage)}
+                    </span>
+                  </div>
                   <input
                     type="text"
                     value={cms.heroImage.startsWith('data:') ? '' : cms.heroImage}
-                    onChange={(e) => e.target.value && setCms((p) => ({ ...p, heroImage: e.target.value }))}
-                    placeholder="Or paste banner image URL..."
+                    onChange={(e) => setCms((p) => ({ ...p, heroImage: e.target.value.trim() }))}
+                    placeholder="Recommended: paste direct image URL (0 KB in database)..."
                     className="block w-full rounded-lg border border-[#E6E2DC] bg-white px-3 py-1.5 text-xs"
                   />
                 </div>
@@ -3797,6 +3851,32 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                 Update Admin Credentials
               </button>
             </form>
+
+            {/* 1b. Reset Demo / Test Data (Clears Platform GMV to ₹0) */}
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#D92B3A]/25 bg-[#FEF2F2] p-5">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#991B1B]">
+                  Clear Test Orders &amp; Reset Platform GMV (₹{totals.gmv.toLocaleString('en-IN')})
+                </h2>
+                <p className="mt-0.5 text-xs text-[#7F1D1D]">
+                  Removes test orders, payout records (resets GMV to ₹0), reviews, complaints, tickets, and notifications. Restaurants, menus, coupons &amp; settings stay safe.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmDelete({
+                    title: 'Reset all test data & set GMV to ₹0?',
+                    message:
+                      'This permanently removes all current orders, payout records, reviews, complaints, support tickets, and notifications. Restaurants, menus, coupons, and Store Editor settings will NOT be deleted.',
+                    onConfirm: () => resetTestData(),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D92B3A] px-4 py-2 text-xs font-bold text-white hover:bg-[#B91E2C] cursor-pointer shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Reset GMV &amp; Test Data
+              </button>
+            </div>
 
             {/* 2. Cuisine Filter Pills Manager (Biryani, Hyderabadi, Mughlai, Chinese, Momos, Asian...) */}
             <div className="space-y-4 rounded-2xl border border-[#E6E2DC] bg-white p-6">
@@ -3987,25 +4067,30 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                     className="h-14 w-14 shrink-0 rounded-full object-cover border border-[#E6E2DC]"
                   />
                   <div className="flex-1 space-y-1.5">
-                    <label className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer">
-                      <ImagePlus className="h-3 w-3" /> Upload photo
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) readImageFile(file, (url) => setInspForm((p) => ({ ...p, imageUrl: url })));
-                        }}
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer">
+                        <ImagePlus className="h-3 w-3" /> Upload (Auto-KB)
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) readImageFile(file, (url) => setInspForm((p) => ({ ...p, imageUrl: url })));
+                          }}
+                        />
+                      </label>
+                      <span className="text-[10px] font-mono text-[#6B655E]">
+                        {getImageStorageLabel(inspForm.imageUrl)}
+                      </span>
+                    </div>
                     <input
                       type="text"
                       value={inspForm.imageUrl.startsWith('data:') ? '' : inspForm.imageUrl}
                       onChange={(e) =>
-                        e.target.value && setInspForm((p) => ({ ...p, imageUrl: e.target.value }))
+                        e.target.value && setInspForm((p) => ({ ...p, imageUrl: e.target.value.trim() }))
                       }
-                      placeholder="Or paste image URL..."
+                      placeholder="Recommended: paste direct image URL (0 KB DB)..."
                       className="block w-full rounded border border-[#E6E2DC] bg-white px-2 py-1 text-[11px]"
                     />
                   </div>
