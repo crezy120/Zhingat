@@ -44,6 +44,7 @@ import { formatDateKey, IMAGES } from '../lib/seed';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { useZhingat } from '../lib/store';
 import type {
+  BankKycPatch,
   Complaint,
   ComplaintStatus,
   Coupon,
@@ -119,6 +120,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     reviews,
     complaints,
     partnerTickets,
+    profileChangeRequests,
     coupons,
     inspirationItems,
     adminEmail,
@@ -145,6 +147,9 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     issueComplaintRefund,
     updatePartnerTicket,
     deletePartnerTicket,
+    approveProfileChangeRequest,
+    rejectProfileChangeRequest,
+    deleteProfileChangeRequest,
     deletePayout,
     clearAllPayouts,
     resetTestData,
@@ -183,6 +188,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   const [suspendError, setSuspendError] = useState('');
   const [complaintSubTab, setComplaintSubTab] = useState<'customer' | 'partner'>('customer');
   const [ticketReplyDrafts, setTicketReplyDrafts] = useState<Record<string, string>>({});
+  const [changeNoteDrafts, setChangeNoteDrafts] = useState<Record<string, string>>({});
   const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState | null>(null);
   const [payoutFilterDate, setPayoutFilterDate] = useState('');
   const [payoutBankModalId, setPayoutBankModalId] = useState<string | null>(null);
@@ -511,15 +517,29 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
       .reduce((s, p) => s + p.netPayout, 0);
     const openComplaints = complaints.filter((c) => c.status !== 'resolved').length;
     const openPartnerTickets = partnerTickets.filter((t) => t.status !== 'resolved').length;
+    const pendingBankRequests = (profileChangeRequests || []).filter((q) => q.status === 'pending').length;
     return {
       gmv,
       commission,
       pendingPayoutSum,
       openComplaints,
       openPartnerTickets,
+      pendingBankRequests,
       approvedCount: approvedRestaurants.length,
     };
-  }, [approvedRestaurants.length, complaints, partnerTickets, payouts]);
+  }, [approvedRestaurants.length, complaints, partnerTickets, payouts, profileChangeRequests]);
+
+  const CHANGE_FIELD_LABELS: Record<keyof BankKycPatch, string> = {
+    bankAccountHolder: 'Account Holder Name',
+    bankName: 'Bank Name',
+    bankAccountNumber: 'Account Number',
+    bankIfsc: 'IFSC Code',
+    bankBranch: 'Branch Name',
+    upiId: 'UPI ID',
+    fssaiLicense: 'FSSAI License No.',
+    gstNumber: 'GSTIN',
+    panNumber: 'PAN Number',
+  };
 
   const openSuspendModal = (rest: Restaurant, editing = false) => {
     setSuspendTarget({ id: rest.id, name: rest.name, editing });
@@ -1072,7 +1092,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   })();
 
   const tabs: { id: AdminTab; label: string }[] = [
-    { id: 'approvals', label: `Approvals (${pendingRestaurants.length})` },
+    { id: 'approvals', label: `Approvals (${pendingRestaurants.length + totals.pendingBankRequests})` },
     { id: 'restaurants', label: 'Restaurants' },
     { id: 'food', label: 'Food Items' },
     { id: 'orders', label: 'Orders' },
@@ -1415,6 +1435,67 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
 
             {/* INSPECTOR: BANK & LEGAL DETAILS */}
             {inspectTab === 'bank' && (
+              <div className="space-y-5">
+                {(profileChangeRequests || [])
+                  .filter((q) => q.restaurantId === inspectedRestaurant.id && q.status === 'pending')
+                  .map((q) => (
+                    <div key={q.id} className="rounded-2xl border-2 border-[#D97706]/40 bg-[#FFFBEB] p-5 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="font-mono text-xs font-bold text-[#B45309]">
+                            {q.requestNumber} · Pending Bank/KYC Change Request
+                          </p>
+                          <p className="mt-0.5 text-xs text-[#78350F]">
+                            <strong>Reason:</strong> {q.reason}
+                          </p>
+                        </div>
+                        <span className="text-[11px] text-[#92400E]">{new Date(q.createdAt).toLocaleString('en-IN')}</span>
+                      </div>
+                      <div className="divide-y divide-[#FDE68A] rounded-xl border border-[#FDE68A] bg-white px-4 text-xs">
+                        {(Object.keys(q.requestedValues) as (keyof BankKycPatch)[]).map((k) => (
+                          <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                            <span className="font-semibold text-[#6B655E]">{CHANGE_FIELD_LABELS[k]}</span>
+                            <span>
+                              <span className="font-mono line-through text-[#847D73]">{q.currentValues[k] || 'Empty'}</span> →{' '}
+                              <span className="font-mono font-bold text-[#141210]">{q.requestedValues[k] || 'Empty'}</span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      {q.proofDocUrl && (
+                        <a
+                          href={q.proofDocUrl}
+                          download={q.proofDocName || 'kyc-proof'}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D92B3A] underline"
+                        >
+                          Download attached proof ({q.proofDocName || 'document'})
+                        </a>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          type="text"
+                          value={changeNoteDrafts[q.id] || ''}
+                          onChange={(e) => setChangeNoteDrafts((p) => ({ ...p, [q.id]: e.target.value }))}
+                          placeholder="Optional Admin note / rejection reason..."
+                          className="min-w-[200px] flex-1 rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => rejectProfileChangeRequest(q.id, changeNoteDrafts[q.id] || 'Documents did not match.')}
+                          className="rounded-lg border border-[#D92B3A]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#D92B3A] cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => approveProfileChangeRequest(q.id, changeNoteDrafts[q.id])}
+                          className="rounded-lg bg-[#15803D] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                        >
+                          Approve &amp; Apply Changes
+                        </button>
+                      </div>
+                    </div>
+                  ))}
               <div className="grid gap-5 md:grid-cols-2">
                 <div className="rounded-2xl border border-[#E6E2DC] bg-white p-6 space-y-3">
                   <h3 className="flex items-center gap-2 font-display text-base font-bold">
@@ -1606,6 +1687,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                     </button>
                   </div>
                 </div>
+              </div>
               </div>
             )}
 
@@ -1918,17 +2000,148 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
 
         {/* APPROVALS TAB */}
         {!inspectedRestaurant && tab === 'approvals' && (
-          <div className="space-y-4">
-            <h2 className="font-display text-xl font-semibold">Pending restaurant approvals</h2>
-            <p className="text-xs text-[#6B655E]">
-              Click any restaurant or &quot;Inspect Store &amp; Menu&quot; to check every uploaded dish before approving it to go live.
-            </p>
-            {pendingRestaurants.length === 0 ? (
-              <div className="rounded-2xl border border-[#E6E2DC] bg-white p-12 text-center">
-                <CheckCircle2 className="mx-auto h-8 w-8 text-[#15803D]" />
-                <p className="mt-3 text-base font-semibold">No pending registrations</p>
+          <div className="space-y-8">
+            {/* Bank & KYC Change Requests from already-approved restaurants */}
+            {(profileChangeRequests || []).length > 0 && (
+              <div className="space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold">
+                    Bank &amp; KYC change requests ({totals.pendingBankRequests} pending)
+                  </h2>
+                  <p className="text-xs text-[#6B655E]">
+                    Approved restaurants cannot edit Bank/KYC fields directly. Approve here to apply their requested changes.
+                  </p>
+                </div>
+                <div className="space-y-4">
+                  {(profileChangeRequests || []).map((q) => (
+                    <div
+                      key={q.id}
+                      className={`rounded-2xl border bg-white p-5 space-y-3 ${
+                        q.status === 'pending' ? 'border-[#D97706]/45' : 'border-[#E6E2DC]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#D92B3A]">{q.requestNumber}</span>
+                            <span
+                              className={`text-xs font-bold uppercase ${
+                                q.status === 'approved'
+                                  ? 'text-[#15803D]'
+                                  : q.status === 'rejected'
+                                  ? 'text-[#D92B3A]'
+                                  : 'text-[#B45309]'
+                              }`}
+                            >
+                              {q.status}
+                            </span>
+                            <span className="text-[11px] text-[#6B655E]">
+                              {new Date(q.createdAt).toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                          <h3 className="mt-1 font-display text-base font-bold">{q.restaurantName}</h3>
+                          <p className="text-xs text-[#6B655E]">
+                            {q.ownerName} ·{' '}
+                            <a href={`tel:${q.ownerPhone.replace(/\s+/g, '')}`} className="font-mono text-[#D92B3A] hover:underline">
+                              {q.ownerPhone}
+                            </a>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDelete({
+                              title: 'Delete change request?',
+                              message: `Remove ${q.requestNumber} permanently.`,
+                              onConfirm: () => deleteProfileChangeRequest(q.id),
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#D92B3A]/30 px-2.5 py-1 text-xs font-semibold text-[#D92B3A] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </button>
+                      </div>
+
+                      <p className="rounded-xl bg-[#FAF9F7] px-3.5 py-2 text-xs text-[#141210]">
+                        <strong>Reason:</strong> {q.reason}
+                      </p>
+
+                      <div className="divide-y divide-[#F0ECE6] rounded-xl border border-[#E6E2DC] px-4 text-xs">
+                        {(Object.keys(q.requestedValues) as (keyof BankKycPatch)[]).map((k) => (
+                          <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                            <span className="font-semibold text-[#6B655E]">{CHANGE_FIELD_LABELS[k]}</span>
+                            <span>
+                              <span className="font-mono line-through text-[#847D73]">{q.currentValues[k] || 'Empty'}</span>{' '}
+                              →{' '}
+                              <span className="font-mono font-bold text-[#141210]">{q.requestedValues[k] || 'Empty'}</span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {q.proofDocUrl && (
+                        <div className="flex items-center gap-3 text-xs">
+                          {q.proofDocUrl.startsWith('data:image/') && (
+                            <FoodImage src={q.proofDocUrl} alt="KYC proof" className="h-14 w-20 rounded-lg border border-[#E6E2DC] object-cover" />
+                          )}
+                          <a
+                            href={q.proofDocUrl}
+                            download={q.proofDocName || 'kyc-proof'}
+                            className="font-semibold text-[#D92B3A] underline"
+                          >
+                            Download proof ({q.proofDocName || 'document'})
+                          </a>
+                        </div>
+                      )}
+
+                      {q.status === 'pending' ? (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={changeNoteDrafts[q.id] || ''}
+                            onChange={(e) => setChangeNoteDrafts((p) => ({ ...p, [q.id]: e.target.value }))}
+                            placeholder="Optional Admin note / rejection reason..."
+                            className="min-w-[200px] flex-1 rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => rejectProfileChangeRequest(q.id, changeNoteDrafts[q.id] || 'Verification details did not match.')}
+                            className="rounded-lg border border-[#D92B3A]/35 px-3.5 py-2 text-xs font-semibold text-[#D92B3A] hover:bg-[#FEF2F2] cursor-pointer"
+                          >
+                            Reject Request
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => approveProfileChangeRequest(q.id, changeNoteDrafts[q.id])}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-bold text-white hover:bg-[#166534] cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Apply Changes
+                          </button>
+                        </div>
+                      ) : (
+                        q.adminNote && (
+                          <p className="text-xs text-[#6B655E]">
+                            <strong>Admin note:</strong> {q.adminNote}
+                          </p>
+                        )
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
-            ) : (
+            )}
+
+            <div className="space-y-4">
+              <h2 className="font-display text-xl font-semibold">Pending restaurant approvals</h2>
+              <p className="text-xs text-[#6B655E]">
+                Click any restaurant or &quot;Inspect Store &amp; Menu&quot; to check every uploaded dish before approving it to go live.
+              </p>
+              {pendingRestaurants.length === 0 ? (
+                <div className="rounded-2xl border border-[#E6E2DC] bg-white p-12 text-center">
+                  <CheckCircle2 className="mx-auto h-8 w-8 text-[#15803D]" />
+                  <p className="mt-3 text-base font-semibold">No pending registrations</p>
+                </div>
+              ) : (
               <div className="grid gap-5 md:grid-cols-2">
                 {pendingRestaurants.map((r) => {
                   const dishCount = menuItems.filter((m) => m.restaurantId === r.id).length;
@@ -1990,6 +2203,7 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                 })}
               </div>
             )}
+            </div>
           </div>
         )}
 

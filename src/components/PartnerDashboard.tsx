@@ -18,6 +18,7 @@ import {
   HelpCircle,
   ImagePlus,
   LifeBuoy,
+  Lock,
   LogOut,
   Mail,
   MapPin,
@@ -65,7 +66,7 @@ import {
   formatTime12h,
   useZhingat,
 } from '../lib/store';
-import type { MenuAddon, MenuItem, Order, OrderItem, OrderStatus, PartnerTicketCategory } from '../types/zhingat';
+import type { BankKycPatch, MenuAddon, MenuItem, Order, OrderItem, OrderStatus, PartnerTicketCategory } from '../types/zhingat';
 import { FoodImage } from './FoodImage';
 import { VegMark } from './VegMark';
 
@@ -119,6 +120,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     reviews,
     complaints,
     partnerTickets,
+    profileChangeRequests,
     notifications,
     storeConfig,
     session,
@@ -137,6 +139,7 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     replyToReview,
     updateComplaintStatus,
     submitPartnerTicket,
+    submitProfileChangeRequest,
     markRoleNotificationsRead,
     loginPartner,
     logout,
@@ -154,6 +157,12 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketMessage, setTicketMessage] = useState('');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [changeModalOpen, setChangeModalOpen] = useState(false);
+  const [changeForm, setChangeForm] = useState<BankKycPatch>({});
+  const [changeReason, setChangeReason] = useState('');
+  const [changeProofUrl, setChangeProofUrl] = useState('');
+  const [changeProofName, setChangeProofName] = useState('');
+  const [changeError, setChangeError] = useState('');
   const authPanelRef = useRef<HTMLDivElement>(null);
 
   const openAuthPanel = (mode: 'login' | 'register' | 'applications') => {
@@ -387,6 +396,50 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
     () => (partnerRestaurant ? (partnerTickets || []).filter((t) => t.restaurantId === partnerRestaurant.id) : []),
     [partnerTickets, partnerRestaurant]
   );
+
+  const restChangeRequests = useMemo(
+    () =>
+      partnerRestaurant
+        ? (profileChangeRequests || []).filter((q) => q.restaurantId === partnerRestaurant.id)
+        : [],
+    [profileChangeRequests, partnerRestaurant]
+  );
+  const pendingChangeRequest = restChangeRequests.find((q) => q.status === 'pending') || null;
+  const isBankKycLocked = Boolean(
+    partnerRestaurant && (partnerRestaurant.status === 'approved' || partnerRestaurant.status === 'suspended')
+  );
+
+  const BANK_KYC_LABELS: Record<keyof BankKycPatch, string> = {
+    bankAccountHolder: 'Account Holder Name',
+    bankName: 'Bank Name',
+    bankAccountNumber: 'Account Number',
+    bankIfsc: 'IFSC Code',
+    bankBranch: 'Branch Name',
+    upiId: 'UPI ID',
+    fssaiLicense: 'FSSAI License No.',
+    gstNumber: 'GSTIN',
+    panNumber: 'PAN Number',
+  };
+
+  const openBankChangeModal = () => {
+    if (!partnerRestaurant) return;
+    setChangeForm({
+      bankAccountHolder: partnerRestaurant.bankAccountHolder || '',
+      bankName: partnerRestaurant.bankName || '',
+      bankAccountNumber: partnerRestaurant.bankAccountNumber || '',
+      bankIfsc: partnerRestaurant.bankIfsc || '',
+      bankBranch: partnerRestaurant.bankBranch || '',
+      upiId: partnerRestaurant.upiId || '',
+      fssaiLicense: partnerRestaurant.fssaiLicense || '',
+      gstNumber: partnerRestaurant.gstNumber || '',
+      panNumber: partnerRestaurant.panNumber || '',
+    });
+    setChangeReason('');
+    setChangeProofUrl('');
+    setChangeProofName('');
+    setChangeError('');
+    setChangeModalOpen(true);
+  };
 
   const restNotifications = useMemo(
     () =>
@@ -3437,16 +3490,21 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                   deliveryTimeMins: Number(profileTime) || partnerRestaurant.deliveryTimeMins,
                   costForTwo: Number(profileCost) || partnerRestaurant.costForTwo,
                   coverImage: profileCover,
-                  fssaiLicense: profileFssai,
-                  gstNumber: profileGst,
-                  panNumber: profilePan.toUpperCase(),
-                  bankAccountHolder: profileBankHolder,
-                  bankName: profileBankName,
-                  bankAccountNumber: profileBankAcc,
-                  bankIfsc: profileBankIfsc.toUpperCase(),
-                  bankBranch: profileBankBranch,
-                  upiId: profileUpi,
                   isPureVeg: profilePureVeg,
+                  // Bank & KYC fields are locked once approved — only Admin can update or approve a change request
+                  ...(isBankKycLocked
+                    ? {}
+                    : {
+                        fssaiLicense: profileFssai,
+                        gstNumber: profileGst,
+                        panNumber: profilePan.toUpperCase(),
+                        bankAccountHolder: profileBankHolder,
+                        bankName: profileBankName,
+                        bankAccountNumber: profileBankAcc,
+                        bankIfsc: profileBankIfsc.toUpperCase(),
+                        bankBranch: profileBankBranch,
+                        upiId: profileUpi,
+                      }),
                 });
               }}
               className="max-w-3xl space-y-6 rounded-2xl border border-[#E6E2DC] bg-white p-6"
@@ -3635,61 +3693,348 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                 </div>
               </div>
 
-              {/* Bank & Legal Details for Payout Settlement */}
-              <div className="border-t border-[#F0ECE6] pt-5 space-y-3">
-                <div>
-                  <h2 className="font-display text-lg font-bold">Bank, KYC &amp; Payout Details</h2>
-                  <p className="text-xs text-[#6B655E]">
-                    Shared securely with Master Admin to settle your payouts. Not visible to customers.
-                  </p>
+              {/* Bank & Legal Details for Payout Settlement (LOCKED after approval) */}
+              <div className="border-t border-[#F0ECE6] pt-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="inline-flex items-center gap-2 font-display text-lg font-bold">
+                      {isBankKycLocked && <Lock className="h-4 w-4 text-[#15803D]" />}
+                      Bank, KYC &amp; Payout Details
+                    </h2>
+                    <p className="text-xs text-[#6B655E]">
+                      {isBankKycLocked
+                        ? 'Verified & locked after approval to avoid mismatches. Submit a change request for Master Admin approval to update any field.'
+                        : 'Shared securely with Master Admin to settle your payouts. Not visible to customers.'}
+                    </p>
+                  </div>
+                  {isBankKycLocked && (
+                    <button
+                      type="button"
+                      onClick={openBankChangeModal}
+                      disabled={Boolean(pendingChangeRequest)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                        pendingChangeRequest
+                          ? 'border border-[#E6E2DC] bg-[#F5F4F1] text-[#847D73] cursor-not-allowed'
+                          : 'bg-[#141210] text-white hover:bg-[#2B2723] cursor-pointer'
+                      }`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {pendingChangeRequest ? 'Change Request Pending' : 'Request Change / Update'}
+                    </button>
+                  )}
                 </div>
+
+                {isBankKycLocked && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#15803D]/25 bg-[#F0FDF4] px-4 py-2.5 text-xs text-[#166534]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <ShieldCheck className="h-4 w-4 shrink-0" />
+                      Details Locked — Protected from accidental edits
+                    </span>
+                    <span className="text-[11px] text-[#15803D]">Admin approval required to update</span>
+                  </div>
+                )}
+
+                {pendingChangeRequest && (
+                  <div className="rounded-xl border border-[#D97706]/35 bg-[#FFFBEB] p-4 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[#92400E]">
+                        Pending Update Request ({pendingChangeRequest.requestNumber}) — Waiting for Admin Approval
+                      </p>
+                      <span className="text-[11px] text-[#B45309]">
+                        {new Date(pendingChangeRequest.createdAt).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <p className="text-[#78350F]">
+                      <strong>Reason:</strong> {pendingChangeRequest.reason}
+                    </p>
+                    <div className="divide-y divide-[#FDE68A] rounded-lg border border-[#FDE68A] bg-white px-3">
+                      {(Object.keys(pendingChangeRequest.requestedValues) as (keyof BankKycPatch)[]).map((k) => (
+                        <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px]">
+                          <span className="font-semibold text-[#6B655E]">{BANK_KYC_LABELS[k]}</span>
+                          <span>
+                            <span className="font-mono line-through text-[#847D73]">
+                              {pendingChangeRequest.currentValues[k] || 'Empty'}
+                            </span>{' '}
+                            →{' '}
+                            <span className="font-mono font-bold text-[#141210]">
+                              {pendingChangeRequest.requestedValues[k] || 'Empty'}
+                            </span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!pendingChangeRequest && restChangeRequests.length > 0 && (
+                  <div
+                    className={`rounded-xl border px-4 py-2.5 text-xs ${
+                      restChangeRequests[0].status === 'approved'
+                        ? 'border-[#15803D]/25 bg-[#F0FDF4] text-[#166534]'
+                        : 'border-[#D92B3A]/25 bg-[#FEF2F2] text-[#991B1B]'
+                    }`}
+                  >
+                    <strong>Last request ({restChangeRequests[0].requestNumber}) — {restChangeRequests[0].status.toUpperCase()}:</strong>{' '}
+                    {restChangeRequests[0].adminNote || 'Reviewed by Master Admin.'}
+                  </div>
+                )}
+
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">Account Holder Name</label>
-                    <input type="text" value={profileBankHolder} onChange={(e) => setProfileBankHolder(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm" />
+                    <input
+                      type="text"
+                      value={profileBankHolder}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileBankHolder(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">Bank Name</label>
-                    <input type="text" value={profileBankName} onChange={(e) => setProfileBankName(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm" />
+                    <input
+                      type="text"
+                      value={profileBankName}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileBankName(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">Account Number</label>
-                    <input type="text" value={profileBankAcc} onChange={(e) => setProfileBankAcc(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                    <input
+                      type="text"
+                      value={profileBankAcc}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileBankAcc(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-mono ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">IFSC Code</label>
-                    <input type="text" value={profileBankIfsc} onChange={(e) => setProfileBankIfsc(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono uppercase" />
+                    <input
+                      type="text"
+                      value={profileBankIfsc}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileBankIfsc(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-mono uppercase ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">Branch Name</label>
-                    <input type="text" value={profileBankBranch} onChange={(e) => setProfileBankBranch(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm" />
+                    <input
+                      type="text"
+                      value={profileBankBranch}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileBankBranch(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">UPI ID (optional)</label>
-                    <input type="text" value={profileUpi} onChange={(e) => setProfileUpi(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                    <input
+                      type="text"
+                      value={profileUpi}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileUpi(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-mono ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">FSSAI License No.</label>
-                    <input type="text" value={profileFssai} onChange={(e) => setProfileFssai(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                    <input
+                      type="text"
+                      value={profileFssai}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileFssai(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-mono ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">GSTIN</label>
-                    <input type="text" value={profileGst} onChange={(e) => setProfileGst(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono uppercase" />
+                    <input
+                      type="text"
+                      value={profileGst}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfileGst(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-mono uppercase ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-[#6B655E]">PAN Number</label>
-                    <input type="text" value={profilePan} onChange={(e) => setProfilePan(e.target.value)} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono uppercase" />
+                    <input
+                      type="text"
+                      value={profilePan}
+                      disabled={isBankKycLocked}
+                      onChange={(e) => setProfilePan(e.target.value)}
+                      className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-mono uppercase ${
+                        isBankKycLocked ? 'border-[#E6E2DC] bg-[#F5F4F1] text-[#6B655E] cursor-not-allowed' : 'border-[#E6E2DC]'
+                      }`}
+                    />
                   </div>
                 </div>
               </div>
 
               <button type="submit" className="rounded-lg bg-[#D92B3A] px-5 py-2.5 text-xs font-semibold text-white cursor-pointer">
-                Save shop &amp; bank details
+                {isBankKycLocked ? 'Save shop details & schedule' : 'Save shop & bank details'}
               </button>
             </form>
           )}
         </main>
       </div>
+
+      {/* Bank & KYC Change Request Modal */}
+      {changeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const res = submitProfileChangeRequest({
+                restaurantId: partnerRestaurant.id,
+                requestedValues: {
+                  ...changeForm,
+                  bankIfsc: (changeForm.bankIfsc || '').toUpperCase(),
+                  gstNumber: (changeForm.gstNumber || '').toUpperCase(),
+                  panNumber: (changeForm.panNumber || '').toUpperCase(),
+                },
+                reason: changeReason,
+                proofDocUrl: changeProofUrl || undefined,
+                proofDocName: changeProofName || undefined,
+              });
+              if (!res.ok) {
+                setChangeError(res.error || 'Could not submit request.');
+                return;
+              }
+              setChangeModalOpen(false);
+            }}
+            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#F0ECE6] pb-3">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#D92B3A]">
+                  <Lock className="h-3.5 w-3.5" /> Approval-Gated Update
+                </p>
+                <h3 className="mt-0.5 font-display text-lg font-bold text-[#141210]">
+                  Request Bank / KYC Details Change
+                </h3>
+                <p className="text-xs text-[#6B655E]">
+                  Edit only the field(s) you want to update. Your current details stay locked until Master Admin approves.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangeModalOpen(false)}
+                className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {changeError && (
+              <p className="rounded-lg border border-[#D92B3A]/30 bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#D92B3A]">
+                {changeError}
+              </p>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {([
+                { key: 'bankAccountHolder', label: 'Account Holder Name', mono: false },
+                { key: 'bankName', label: 'Bank Name', mono: false },
+                { key: 'bankAccountNumber', label: 'Account Number', mono: true },
+                { key: 'bankIfsc', label: 'IFSC Code', mono: true, upper: true },
+                { key: 'bankBranch', label: 'Branch Name', mono: false },
+                { key: 'upiId', label: 'UPI ID', mono: true },
+                { key: 'fssaiLicense', label: 'FSSAI License No.', mono: true },
+                { key: 'gstNumber', label: 'GSTIN', mono: true, upper: true },
+                { key: 'panNumber', label: 'PAN Number', mono: true, upper: true },
+              ] as const).map((field) => (
+                <div key={field.key}>
+                  <label className="text-xs font-medium text-[#6B655E]">{field.label}</label>
+                  <input
+                    type="text"
+                    value={changeForm[field.key] ?? ''}
+                    onChange={(e) => {
+                      const val = 'upper' in field && field.upper ? e.target.value.toUpperCase() : e.target.value;
+                      setChangeForm((prev) => ({ ...prev, [field.key]: val }));
+                      if (changeError) setChangeError('');
+                    }}
+                    className={`mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm ${field.mono ? 'font-mono' : ''}`}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-[#141210]">
+                Reason for change <span className="text-[#D92B3A]">*</span>
+              </label>
+              <textarea
+                required
+                rows={2}
+                value={changeReason}
+                onChange={(e) => {
+                  setChangeReason(e.target.value);
+                  if (changeError) setChangeError('');
+                }}
+                placeholder="e.g. Old bank account closed, switching payouts to new HDFC account..."
+                className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[#C8C1B7] bg-[#FAF9F7] px-4 py-3 text-xs">
+              <div>
+                <p className="font-semibold text-[#141210]">Supporting Proof (Optional — passbook, cheque, FSSAI/PAN)</p>
+                <p className="text-[11px] text-[#6B655E]">
+                  {changeProofName ? `Attached: ${changeProofName}` : 'Images auto-compress to tiny KB. PDFs also supported.'}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
+                <Upload className="h-3.5 w-3.5" />
+                <span>{changeProofName ? 'Replace File' : 'Upload Proof'}</span>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  className="hidden"
+                  onChange={(e) => handleDocUpload(e, setChangeProofUrl, setChangeProofName)}
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#F0ECE6] pt-3">
+              <button
+                type="button"
+                onClick={() => setChangeModalOpen(false)}
+                className="rounded-lg border border-[#E6E2DC] px-4 py-2 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D92B3A] px-5 py-2 text-xs font-bold text-white hover:bg-[#B91E2C] cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send Request to Admin
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* LOUD INCOMING ORDER POPUP ALERT MODAL (with Full Food Images + Accept/Reject) */}
       {activeAlertOrder && !rejectOrderTarget && (

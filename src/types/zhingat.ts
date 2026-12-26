@@ -237,6 +237,38 @@ export interface PartnerTicket {
   updatedAt: string;
 }
 
+export type ProfileChangeStatus = 'pending' | 'approved' | 'rejected';
+
+export interface BankKycPatch {
+  bankAccountHolder?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  upiId?: string;
+  fssaiLicense?: string;
+  gstNumber?: string;
+  panNumber?: string;
+}
+
+export interface ProfileChangeRequest {
+  id: string;
+  requestNumber: string;
+  restaurantId: string;
+  restaurantName: string;
+  ownerName: string;
+  ownerPhone: string;
+  currentValues: BankKycPatch;
+  requestedValues: BankKycPatch;
+  reason: string;
+  proofDocUrl?: string;
+  proofDocName?: string;
+  status: ProfileChangeStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PayoutSettlement {
   id: string;
   restaurantId: string;

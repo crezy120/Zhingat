@@ -35,6 +35,8 @@ import type {
   PartnerTicketStatus,
   PaymentMethod,
   PayoutSettlement,
+  ProfileChangeRequest,
+  BankKycPatch,
   Restaurant,
   RestaurantSchedule,
   Review,
@@ -96,6 +98,7 @@ interface PersistedData {
   reviews: Review[];
   complaints: Complaint[];
   partnerTickets: PartnerTicket[];
+  profileChangeRequests: ProfileChangeRequest[];
   coupons: Coupon[];
   inspirationItems: InspirationItem[];
   adminCredentials: AdminCredentials;
@@ -178,6 +181,7 @@ interface ZhingatContextValue {
   reviews: Review[];
   complaints: Complaint[];
   partnerTickets: PartnerTicket[];
+  profileChangeRequests: ProfileChangeRequest[];
   coupons: Coupon[];
   inspirationItems: InspirationItem[];
   adminEmail: string;
@@ -243,6 +247,16 @@ interface ZhingatContextValue {
   }) => PartnerTicket | null;
   updatePartnerTicket: (ticketId: string, status: PartnerTicketStatus, adminReply?: string) => void;
   deletePartnerTicket: (ticketId: string) => void;
+  submitProfileChangeRequest: (input: {
+    restaurantId: string;
+    requestedValues: BankKycPatch;
+    reason: string;
+    proofDocUrl?: string;
+    proofDocName?: string;
+  }) => { ok: boolean; error?: string; request?: ProfileChangeRequest };
+  approveProfileChangeRequest: (requestId: string, adminNote?: string) => void;
+  rejectProfileChangeRequest: (requestId: string, adminNote: string) => void;
+  deleteProfileChangeRequest: (requestId: string) => void;
 
   // Admin actions (Full A-to-Z + Delete Anything)
   approveRestaurant: (restaurantId: string) => void;
@@ -294,6 +308,7 @@ const defaultData: PersistedData = {
   reviews: SEED_REVIEWS,
   complaints: SEED_COMPLAINTS,
   partnerTickets: [],
+  profileChangeRequests: [],
   coupons: COUPONS,
   inspirationItems: SEED_INSPIRATION_ITEMS,
   adminCredentials: { email: 'admin@zhingat.in', password: 'admin123' },
@@ -334,6 +349,7 @@ function loadState(): PersistedData {
       reviews: parsed.reviews ? parsed.reviews : defaultData.reviews,
       complaints: parsed.complaints ? parsed.complaints : defaultData.complaints,
       partnerTickets: Array.isArray(parsed.partnerTickets) ? parsed.partnerTickets : [],
+      profileChangeRequests: Array.isArray(parsed.profileChangeRequests) ? parsed.profileChangeRequests : [],
       coupons: (parsed.coupons?.length ? parsed.coupons : defaultData.coupons).map((c) => ({
         ...c,
         singleUsePerUser: c.singleUsePerUser ?? true,
@@ -1974,6 +1990,172 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     [mutateData, pushToast]
   );
 
+  const submitProfileChangeRequest = useCallback(
+    (input: {
+      restaurantId: string;
+      requestedValues: BankKycPatch;
+      reason: string;
+      proofDocUrl?: string;
+      proofDocName?: string;
+    }) => {
+      const rest = data.restaurants.find((r) => r.id === input.restaurantId);
+      if (!rest) return { ok: false, error: 'Restaurant not found.' };
+
+      const fields: (keyof BankKycPatch)[] = [
+        'bankAccountHolder',
+        'bankName',
+        'bankAccountNumber',
+        'bankIfsc',
+        'bankBranch',
+        'upiId',
+        'fssaiLicense',
+        'gstNumber',
+        'panNumber',
+      ];
+      const currentValues: BankKycPatch = {};
+      const requestedValues: BankKycPatch = {};
+      let changedCount = 0;
+
+      fields.forEach((f) => {
+        const cur = (rest[f] || '').toString().trim();
+        const nextRaw = input.requestedValues[f];
+        if (typeof nextRaw !== 'string') return;
+        const next = nextRaw.trim();
+        if (cur !== next) {
+          currentValues[f] = cur;
+          requestedValues[f] = next;
+          changedCount += 1;
+        }
+      });
+
+      if (changedCount === 0) {
+        return { ok: false, error: 'Please modify at least one field before submitting a change request.' };
+      }
+      if (!input.reason.trim()) {
+        return { ok: false, error: 'Please explain why you need to update these details.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const request: ProfileChangeRequest = {
+        id: `kycreq-${Date.now()}`,
+        requestNumber: `KYC-${Math.floor(1000 + Math.random() * 9000)}`,
+        restaurantId: rest.id,
+        restaurantName: rest.name,
+        ownerName: rest.ownerName,
+        ownerPhone: rest.ownerPhone,
+        currentValues,
+        requestedValues,
+        reason: input.reason.trim(),
+        proofDocUrl: input.proofDocUrl,
+        proofDocName: input.proofDocName,
+        status: 'pending',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      mutateData((prev) => ({
+        ...prev,
+        profileChangeRequests: [request, ...(prev.profileChangeRequests || [])],
+        notifications: [
+          {
+            id: `notif-${Date.now()}-kycreq`,
+            recipientRole: 'admin',
+            title: `Bank/KYC Change Request: ${rest.name}`,
+            message: `${request.requestNumber} · ${changedCount} field(s) requested — "${request.reason}"`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast(
+        'Change request sent!',
+        `${request.requestNumber} sent to Master Admin. Details will update once approved.`,
+        'success'
+      );
+      return { ok: true, request };
+    },
+    [data.restaurants, mutateData, pushToast]
+  );
+
+  const approveProfileChangeRequest = useCallback(
+    (requestId: string, adminNote?: string) => {
+      const req = (data.profileChangeRequests || []).find((q) => q.id === requestId);
+      if (!req) return;
+      const nowIso = new Date().toISOString();
+      const cleanNote = (adminNote || '').trim() || 'Verified & approved by Master Admin.';
+
+      mutateData((prev) => ({
+        ...prev,
+        restaurants: prev.restaurants.map((r) =>
+          r.id === req.restaurantId ? { ...r, ...req.requestedValues } : r
+        ),
+        profileChangeRequests: (prev.profileChangeRequests || []).map((q) =>
+          q.id === requestId
+            ? { ...q, status: 'approved', adminNote: cleanNote, updatedAt: nowIso }
+            : q
+        ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-kycok`,
+            recipientRole: 'restaurant',
+            restaurantId: req.restaurantId,
+            title: `Bank/KYC Update Approved (${req.requestNumber})`,
+            message: `${cleanNote} Your updated details are now locked and active.`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast('Changes approved & applied', `${req.restaurantName}'s Bank/KYC details updated.`, 'success');
+    },
+    [data.profileChangeRequests, mutateData, pushToast]
+  );
+
+  const rejectProfileChangeRequest = useCallback(
+    (requestId: string, adminNote: string) => {
+      const req = (data.profileChangeRequests || []).find((q) => q.id === requestId);
+      if (!req) return;
+      const nowIso = new Date().toISOString();
+      const cleanNote = adminNote.trim() || 'Verification details did not match. Previous details remain locked.';
+
+      mutateData((prev) => ({
+        ...prev,
+        profileChangeRequests: (prev.profileChangeRequests || []).map((q) =>
+          q.id === requestId
+            ? { ...q, status: 'rejected', adminNote: cleanNote, updatedAt: nowIso }
+            : q
+        ),
+        notifications: [
+          {
+            id: `notif-${Date.now()}-kycrej`,
+            recipientRole: 'restaurant',
+            restaurantId: req.restaurantId,
+            title: `Bank/KYC Change Rejected (${req.requestNumber})`,
+            message: `Admin feedback: ${cleanNote}`,
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+      }));
+      pushToast('Change request rejected', `Notified ${req.restaurantName}. Existing details stayed locked.`, 'default');
+    },
+    [data.profileChangeRequests, mutateData, pushToast]
+  );
+
+  const deleteProfileChangeRequest = useCallback(
+    (requestId: string) => {
+      mutateData((prev) => ({
+        ...prev,
+        profileChangeRequests: (prev.profileChangeRequests || []).filter((q) => q.id !== requestId),
+      }));
+      pushToast('Request deleted', 'Change request record removed.', 'default');
+    },
+    [mutateData, pushToast]
+  );
+
   const deleteRestaurant = useCallback(
     (restaurantId: string) => {
       mutateData((prev) => ({
@@ -2400,6 +2582,7 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     reviews: data.reviews,
     complaints: data.complaints,
     partnerTickets: data.partnerTickets,
+    profileChangeRequests: data.profileChangeRequests,
     coupons: data.coupons,
     inspirationItems: data.inspirationItems,
     adminEmail: data.adminCredentials.email,
@@ -2439,6 +2622,10 @@ export function ZhingatProvider({ children }: { children: React.ReactNode }) {
     submitPartnerTicket,
     updatePartnerTicket,
     deletePartnerTicket,
+    submitProfileChangeRequest,
+    approveProfileChangeRequest,
+    rejectProfileChangeRequest,
+    deleteProfileChangeRequest,
     approveRestaurant,
     rejectRestaurant,
     suspendRestaurant,
