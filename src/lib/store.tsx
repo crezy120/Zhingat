@@ -424,6 +424,14 @@ export function calculatePrepTimeMins(items: { quantity: number }[], subtotal: n
 
 export const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
+export function buildWhatsappUrl(phone?: string, message?: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (!digits) return '#';
+  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  const qs = message ? `?text=${encodeURIComponent(message)}` : '';
+  return `https://wa.me/${normalized}${qs}`;
+}
+
 export function formatTime12h(hhmm: string): string {
   const [hStr, mStr] = (hhmm || '00:00').split(':');
   const h24 = Number(hStr);

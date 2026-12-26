@@ -16,6 +16,7 @@ import {
   KeyRound,
   LifeBuoy,
   LogOut,
+  MessageCircle,
   Pencil,
   Phone,
   Plus,
@@ -42,7 +43,7 @@ import {
 import { compressImageFile, getImageStorageLabel } from '../lib/media';
 import { formatDateKey, IMAGES } from '../lib/seed';
 import { isSupabaseConfigured } from '../lib/supabase';
-import { useZhingat } from '../lib/store';
+import { buildWhatsappUrl, useZhingat } from '../lib/store';
 import type {
   BankKycPatch,
   Complaint,
@@ -56,6 +57,7 @@ import type {
   OrderStatus,
   PartnerTicketStatus,
   PayoutSettlement,
+  ProfileChangeRequest,
   Restaurant,
   StoreConfig,
 } from '../types/zhingat';
@@ -188,7 +190,12 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
   const [suspendError, setSuspendError] = useState('');
   const [complaintSubTab, setComplaintSubTab] = useState<'customer' | 'partner'>('customer');
   const [ticketReplyDrafts, setTicketReplyDrafts] = useState<Record<string, string>>({});
-  const [changeNoteDrafts, setChangeNoteDrafts] = useState<Record<string, string>>({});
+  const [kycDecisionModal, setKycDecisionModal] = useState<{
+    req: ProfileChangeRequest;
+    action: 'approve' | 'reject';
+  } | null>(null);
+  const [kycDecisionNote, setKycDecisionNote] = useState('');
+  const [kycDecisionError, setKycDecisionError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState | null>(null);
   const [payoutFilterDate, setPayoutFilterDate] = useState('');
   const [payoutBankModalId, setPayoutBankModalId] = useState<string | null>(null);
@@ -539,6 +546,145 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
     fssaiLicense: 'FSSAI License No.',
     gstNumber: 'GSTIN',
     panNumber: 'PAN Number',
+  };
+
+  const ALL_BANK_KYC_FIELDS: (keyof BankKycPatch)[] = [
+    'bankAccountHolder',
+    'bankName',
+    'bankAccountNumber',
+    'bankIfsc',
+    'bankBranch',
+    'upiId',
+    'fssaiLicense',
+    'gstNumber',
+    'panNumber',
+  ];
+
+  const openKycDecisionModal = (req: ProfileChangeRequest, action: 'approve' | 'reject') => {
+    setKycDecisionModal({ req, action });
+    setKycDecisionNote('');
+    setKycDecisionError('');
+  };
+
+  const handleConfirmKycDecision = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kycDecisionModal) return;
+    const note = kycDecisionNote.trim();
+    if (!note) {
+      setKycDecisionError(
+        kycDecisionModal.action === 'approve'
+          ? 'Please enter an approval message/reason to send to the restaurant.'
+          : 'Please enter a rejection reason so the restaurant knows what to fix.'
+      );
+      return;
+    }
+    if (kycDecisionModal.action === 'approve') {
+      approveProfileChangeRequest(kycDecisionModal.req.id, note);
+    } else {
+      rejectProfileChangeRequest(kycDecisionModal.req.id, note);
+    }
+    setKycDecisionModal(null);
+    setKycDecisionNote('');
+    setKycDecisionError('');
+  };
+
+  const renderKycMatchDetails = (q: ProfileChangeRequest) => {
+    const rest = restaurants.find((r) => r.id === q.restaurantId);
+    const waText = `Hello ${q.ownerName} (${q.restaurantName}), regarding your Zhingat Bank/KYC change request ${q.requestNumber} (${q.reason}).`;
+    return (
+      <div className="space-y-3">
+        <div className="overflow-x-auto rounded-xl border border-[#E6E2DC] bg-white">
+          <table className="w-full min-w-[540px] text-left text-xs">
+            <thead className="border-b border-[#E6E2DC] bg-[#FAF9F7] text-[11px] uppercase text-[#6B655E]">
+              <tr>
+                <th className="px-3.5 py-2">Field</th>
+                <th className="px-3.5 py-2">Current Saved Value</th>
+                <th className="px-3.5 py-2">Requested Value</th>
+                <th className="px-3.5 py-2 text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F0ECE6]">
+              {ALL_BANK_KYC_FIELDS.map((field) => {
+                const isChanged = Object.prototype.hasOwnProperty.call(q.requestedValues, field);
+                const curVal = isChanged
+                  ? q.currentValues[field] || 'Empty'
+                  : (rest?.[field] || '').toString().trim() || 'Not provided';
+                const nextVal = isChanged ? q.requestedValues[field] || 'Empty' : curVal;
+                return (
+                  <tr key={field} className={isChanged ? 'bg-[#FFFBEB]' : ''}>
+                    <td className="px-3.5 py-2 font-semibold text-[#141210]">{CHANGE_FIELD_LABELS[field]}</td>
+                    <td className={`px-3.5 py-2 font-mono ${isChanged ? 'line-through text-[#847D73]' : 'text-[#6B655E]'}`}>
+                      {curVal}
+                    </td>
+                    <td className={`px-3.5 py-2 font-mono ${isChanged ? 'font-bold text-[#B45309]' : 'text-[#141210]'}`}>
+                      {nextVal}
+                    </td>
+                    <td className="px-3.5 py-2 text-right whitespace-nowrap">
+                      {isChanged ? (
+                        <span className="font-bold text-[#B45309]">CHANGED</span>
+                      ) : (
+                        <span className="text-[#847D73]">Same</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Saved Restaurant KYC Docs + Quick WhatsApp / Open Store */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF9F7] px-3.5 py-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3 text-[#6B655E]">
+            <span>
+              <strong className="text-[#141210]">Owner (PAN Name):</strong> {rest?.ownerName || q.ownerName}
+            </span>
+            {rest?.fssaiDocUrl && (
+              <a href={rest.fssaiDocUrl} download={rest.fssaiDocName || 'fssai-doc'} className="font-semibold text-[#15803D] underline">
+                FSSAI Doc ✓
+              </a>
+            )}
+            {rest?.panDocUrl && (
+              <a href={rest.panDocUrl} download={rest.panDocName || 'pan-doc'} className="font-semibold text-[#15803D] underline">
+                PAN Doc ✓
+              </a>
+            )}
+            {rest?.aadhaarDocUrl && (
+              <a href={rest.aadhaarDocUrl} download={rest.aadhaarDocName || 'aadhaar-doc'} className="font-semibold text-[#15803D] underline">
+                Aadhaar Doc ✓
+              </a>
+            )}
+            {q.proofDocUrl && (
+              <a href={q.proofDocUrl} download={q.proofDocName || 'change-proof'} className="font-bold text-[#D92B3A] underline">
+                New Proof ({q.proofDocName || 'file'})
+              </a>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={buildWhatsappUrl(q.ownerPhone, waText)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#15803D]"
+            >
+              <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+            </a>
+            {rest && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectTab('bank');
+                  setInspectRestaurantId(rest.id);
+                }}
+                className="rounded-lg border border-[#E6E2DC] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#141210] hover:bg-[#F0ECE6] cursor-pointer"
+              >
+                Open Full KYC
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const openSuspendModal = (rest: Restaurant, editing = false) => {
@@ -1451,47 +1597,23 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                         </div>
                         <span className="text-[11px] text-[#92400E]">{new Date(q.createdAt).toLocaleString('en-IN')}</span>
                       </div>
-                      <div className="divide-y divide-[#FDE68A] rounded-xl border border-[#FDE68A] bg-white px-4 text-xs">
-                        {(Object.keys(q.requestedValues) as (keyof BankKycPatch)[]).map((k) => (
-                          <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                            <span className="font-semibold text-[#6B655E]">{CHANGE_FIELD_LABELS[k]}</span>
-                            <span>
-                              <span className="font-mono line-through text-[#847D73]">{q.currentValues[k] || 'Empty'}</span> →{' '}
-                              <span className="font-mono font-bold text-[#141210]">{q.requestedValues[k] || 'Empty'}</span>
-                            </span>
-                          </div>
-                        ))}
+                      <div className="space-y-3">
+                        {renderKycMatchDetails(q)}
                       </div>
-                      {q.proofDocUrl && (
-                        <a
-                          href={q.proofDocUrl}
-                          download={q.proofDocName || 'kyc-proof'}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D92B3A] underline"
-                        >
-                          Download attached proof ({q.proofDocName || 'document'})
-                        </a>
-                      )}
-                      <div className="flex flex-wrap gap-2">
-                        <input
-                          type="text"
-                          value={changeNoteDrafts[q.id] || ''}
-                          onChange={(e) => setChangeNoteDrafts((p) => ({ ...p, [q.id]: e.target.value }))}
-                          placeholder="Optional Admin note / rejection reason..."
-                          className="min-w-[200px] flex-1 rounded-lg border border-[#E6E2DC] bg-white px-3 py-2 text-xs"
-                        />
+                      <div className="flex flex-wrap justify-end gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => rejectProfileChangeRequest(q.id, changeNoteDrafts[q.id] || 'Documents did not match.')}
-                          className="rounded-lg border border-[#D92B3A]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#D92B3A] cursor-pointer"
+                          onClick={() => openKycDecisionModal(q, 'reject')}
+                          className="rounded-lg border border-[#D92B3A]/40 bg-white px-4 py-2 text-xs font-semibold text-[#D92B3A] hover:bg-[#FEF2F2] cursor-pointer"
                         >
-                          Reject
+                          Reject with Reason
                         </button>
                         <button
                           type="button"
-                          onClick={() => approveProfileChangeRequest(q.id, changeNoteDrafts[q.id])}
-                          className="rounded-lg bg-[#15803D] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                          onClick={() => openKycDecisionModal(q, 'approve')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-bold text-white hover:bg-[#166534] cursor-pointer"
                         >
-                          Approve &amp; Apply Changes
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Approve with Note
                         </button>
                       </div>
                     </div>
@@ -2063,66 +2185,40 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                       </div>
 
                       <p className="rounded-xl bg-[#FAF9F7] px-3.5 py-2 text-xs text-[#141210]">
-                        <strong>Reason:</strong> {q.reason}
+                        <strong>Partner Reason:</strong> {q.reason}
                       </p>
 
-                      <div className="divide-y divide-[#F0ECE6] rounded-xl border border-[#E6E2DC] px-4 text-xs">
-                        {(Object.keys(q.requestedValues) as (keyof BankKycPatch)[]).map((k) => (
-                          <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                            <span className="font-semibold text-[#6B655E]">{CHANGE_FIELD_LABELS[k]}</span>
-                            <span>
-                              <span className="font-mono line-through text-[#847D73]">{q.currentValues[k] || 'Empty'}</span>{' '}
-                              →{' '}
-                              <span className="font-mono font-bold text-[#141210]">{q.requestedValues[k] || 'Empty'}</span>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-
-                      {q.proofDocUrl && (
-                        <div className="flex items-center gap-3 text-xs">
-                          {q.proofDocUrl.startsWith('data:image/') && (
-                            <FoodImage src={q.proofDocUrl} alt="KYC proof" className="h-14 w-20 rounded-lg border border-[#E6E2DC] object-cover" />
-                          )}
-                          <a
-                            href={q.proofDocUrl}
-                            download={q.proofDocName || 'kyc-proof'}
-                            className="font-semibold text-[#D92B3A] underline"
-                          >
-                            Download proof ({q.proofDocName || 'document'})
-                          </a>
-                        </div>
-                      )}
+                      {renderKycMatchDetails(q)}
 
                       {q.status === 'pending' ? (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          <input
-                            type="text"
-                            value={changeNoteDrafts[q.id] || ''}
-                            onChange={(e) => setChangeNoteDrafts((p) => ({ ...p, [q.id]: e.target.value }))}
-                            placeholder="Optional Admin note / rejection reason..."
-                            className="min-w-[200px] flex-1 rounded-lg border border-[#E6E2DC] px-3 py-2 text-xs"
-                          />
+                        <div className="flex flex-wrap justify-end gap-2 border-t border-[#F0ECE6] pt-3">
                           <button
                             type="button"
-                            onClick={() => rejectProfileChangeRequest(q.id, changeNoteDrafts[q.id] || 'Verification details did not match.')}
-                            className="rounded-lg border border-[#D92B3A]/35 px-3.5 py-2 text-xs font-semibold text-[#D92B3A] hover:bg-[#FEF2F2] cursor-pointer"
+                            onClick={() => openKycDecisionModal(q, 'reject')}
+                            className="rounded-lg border border-[#D92B3A]/40 px-4 py-2 text-xs font-semibold text-[#D92B3A] hover:bg-[#FEF2F2] cursor-pointer"
                           >
-                            Reject Request
+                            Reject with Reason
                           </button>
                           <button
                             type="button"
-                            onClick={() => approveProfileChangeRequest(q.id, changeNoteDrafts[q.id])}
+                            onClick={() => openKycDecisionModal(q, 'approve')}
                             className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-bold text-white hover:bg-[#166534] cursor-pointer"
                           >
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Apply Changes
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve with Note
                           </button>
                         </div>
                       ) : (
                         q.adminNote && (
-                          <p className="text-xs text-[#6B655E]">
-                            <strong>Admin note:</strong> {q.adminNote}
-                          </p>
+                          <div
+                            className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                              q.status === 'approved'
+                                ? 'border-[#15803D]/25 bg-[#F0FDF4] text-[#166534]'
+                                : 'border-[#D92B3A]/25 bg-[#FEF2F2] text-[#991B1B]'
+                            }`}
+                          >
+                            <strong>{q.status === 'approved' ? 'Approval Message Sent:' : 'Rejection Reason Sent:'}</strong>{' '}
+                            {q.adminNote}
+                          </div>
                         )
                       )}
                     </div>
@@ -3960,10 +4056,14 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
                   <input type="number" min={0} max={60} value={cms.defaultCommissionRate} onChange={(e) => setCms((p) => ({ ...p, defaultCommissionRate: Math.max(0, Number(e.target.value) || 0) }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
                 </div>
               </div>
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <label className="text-xs font-semibold">Support Phone</label>
                   <input type="text" value={cms.supportPhone} onChange={(e) => setCms((p) => ({ ...p, supportPhone: e.target.value }))} className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold">WhatsApp Support Number</label>
+                  <input type="text" value={cms.supportWhatsapp || ''} onChange={(e) => setCms((p) => ({ ...p, supportWhatsapp: e.target.value }))} placeholder="e.g. 919820012345 (optional)" className="mt-1 w-full rounded-lg border border-[#E6E2DC] px-3 py-2 text-sm font-mono" />
                 </div>
                 <div>
                   <label className="text-xs font-semibold">Support Email</label>
@@ -4379,6 +4479,124 @@ export function AdminPanel({ onBackToStorefront }: AdminPanelProps) {
           </div>
         )}
       </main>
+
+      {/* Bank/KYC Change Request Approve or Reject Reason Modal */}
+      {kycDecisionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <form onSubmit={handleConfirmKycDecision} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p
+                  className={`text-xs font-bold uppercase tracking-wide ${
+                    kycDecisionModal.action === 'approve' ? 'text-[#15803D]' : 'text-[#D92B3A]'
+                  }`}
+                >
+                  {kycDecisionModal.action === 'approve' ? 'Approve & Apply Changes' : 'Reject Change Request'}
+                </p>
+                <h3 className="mt-0.5 font-display text-lg font-bold text-[#141210]">
+                  {kycDecisionModal.req.restaurantName} · {kycDecisionModal.req.requestNumber}
+                </h3>
+                <p className="mt-0.5 text-xs text-[#6B655E]">
+                  Write a clear note/reason — it will be sent immediately to the restaurant&apos;s dashboard &amp; notifications.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKycDecisionModal(null)}
+                className="rounded-lg p-1 text-[#6B655E] hover:bg-[#F4F1EC] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6B655E]">Quick-select message</p>
+              <div className="flex flex-wrap gap-1.5">
+                {(kycDecisionModal.action === 'approve'
+                  ? [
+                      'Verified bank/KYC documents matched — changes approved and locked.',
+                      'Updated as requested after WhatsApp verification with owner.',
+                      'New account/license details confirmed. Next payouts will go here.',
+                    ]
+                  : [
+                      'Proof document missing or unclear. Please upload a clear passbook/cheque photo.',
+                      'Account holder name does not match PAN card name.',
+                      'IFSC code or account number mismatch — please double-check and re-submit.',
+                    ]
+                ).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setKycDecisionNote(preset);
+                      setKycDecisionError('');
+                    }}
+                    className="rounded-lg border border-[#E6E2DC] bg-[#FAF9F7] px-2.5 py-1.5 text-left text-[11px] font-medium text-[#141210] hover:bg-[#F0ECE6] cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-[#141210]">
+                {kycDecisionModal.action === 'approve' ? 'Approval message / note' : 'Rejection reason'}{' '}
+                <span className="text-[#D92B3A]">*</span>
+              </label>
+              <textarea
+                required
+                rows={3}
+                value={kycDecisionNote}
+                onChange={(e) => {
+                  setKycDecisionNote(e.target.value);
+                  if (kycDecisionError) setKycDecisionError('');
+                }}
+                placeholder={
+                  kycDecisionModal.action === 'approve'
+                    ? 'Write confirmation note sent to restaurant...'
+                    : 'Write exact reason why this change request was rejected...'
+                }
+                className="mt-1.5 w-full rounded-xl border border-[#E6E2DC] px-3 py-2.5 text-sm focus:border-[#D92B3A] focus:outline-none"
+              />
+              {kycDecisionError && <p className="mt-1 text-xs font-semibold text-[#D92B3A]">{kycDecisionError}</p>}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F0ECE6] pt-3">
+              <a
+                href={buildWhatsappUrl(
+                  kycDecisionModal.req.ownerPhone,
+                  `Hello ${kycDecisionModal.req.ownerName} (${kycDecisionModal.req.restaurantName}), regarding your Zhingat Bank/KYC request ${kycDecisionModal.req.requestNumber}: ${kycDecisionNote || ''}`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#15803D]"
+              >
+                <MessageCircle className="h-3.5 w-3.5" /> Chat on WhatsApp
+              </a>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setKycDecisionModal(null)}
+                  className="rounded-lg border border-[#E6E2DC] px-4 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={`rounded-lg px-4 py-2 text-xs font-bold text-white cursor-pointer ${
+                    kycDecisionModal.action === 'approve'
+                      ? 'bg-[#15803D] hover:bg-[#166534]'
+                      : 'bg-[#D92B3A] hover:bg-[#B91E2C]'
+                  }`}
+                >
+                  {kycDecisionModal.action === 'approve' ? 'Confirm Approve & Send' : 'Confirm Reject & Send'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Reject Reason Modal */}
       {rejectModalId && (

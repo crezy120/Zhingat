@@ -380,6 +380,7 @@ export interface StoreConfig {
   taxPercent: number;
   defaultCommissionRate: number;
   supportPhone: string;
+  supportWhatsapp?: string;
   supportEmail: string;
   privacyPolicy: string;
   termsPolicy: string;

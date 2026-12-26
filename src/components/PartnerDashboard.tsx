@@ -22,6 +22,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MessageCircle,
   MessageSquare,
   Pencil,
   Phone,
@@ -59,6 +60,7 @@ import { compressImageFile, getImageStorageLabel } from '../lib/media';
 import { formatDateKey, IMAGES } from '../lib/seed';
 import { playOrderChime, unlockAudio } from '../lib/sound';
 import {
+  buildWhatsappUrl,
   calculatePrepTimeMins,
   DAY_LABELS,
   evaluateRestaurantSchedule,
@@ -1825,6 +1827,18 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
                   Call Support ({storeConfig.supportPhone})
                 </a>
                 <a
+                  href={buildWhatsappUrl(
+                    storeConfig.supportWhatsapp || storeConfig.supportPhone,
+                    `Hello ${storeConfig.brandName} Support, my restaurant "${partnerRestaurant.name}" is suspended. Reason shown: "${partnerRestaurant.suspensionReason || 'Pending review'}". Please help me reactivate my ID.`
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#15803D]"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  WhatsApp Support
+                </a>
+                <a
                   href={`mailto:${storeConfig.supportEmail}?subject=${encodeURIComponent(`Suspension Help - ${partnerRestaurant.name}`)}`}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E2DC] bg-white px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F8F7F4]"
                 >
@@ -3191,7 +3205,29 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
           {tab === 'help' && (
             <div className="space-y-6">
               {/* Top Support Contact Strip */}
-              <div className="grid gap-4 md:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-2xl border border-[#16A34A]/35 bg-[#F0FDF4] p-5 space-y-2">
+                  <div className="flex items-center gap-2 text-[#15803D]">
+                    <MessageCircle className="h-4 w-4" />
+                    <span className="text-xs font-bold uppercase tracking-wide">WhatsApp Chat</span>
+                  </div>
+                  <p className="font-mono text-base font-bold text-[#141210]">
+                    {storeConfig.supportWhatsapp || storeConfig.supportPhone}
+                  </p>
+                  <p className="text-xs text-[#166534]">Fastest chat support for KYC, orders &amp; reactivation.</p>
+                  <a
+                    href={buildWhatsappUrl(
+                      storeConfig.supportWhatsapp || storeConfig.supportPhone,
+                      `Hello ${storeConfig.brandName} Support, I need help with my restaurant "${partnerRestaurant.name}".`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#15803D]"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> Chat on WhatsApp
+                  </a>
+                </div>
+
                 <div className="rounded-2xl border border-[#E6E2DC] bg-white p-5 space-y-2">
                   <div className="flex items-center gap-2 text-[#D92B3A]">
                     <Phone className="h-4 w-4" />
@@ -3768,14 +3804,31 @@ export function PartnerDashboard({ onBackToStorefront }: PartnerDashboardProps) 
 
                 {!pendingChangeRequest && restChangeRequests.length > 0 && (
                   <div
-                    className={`rounded-xl border px-4 py-2.5 text-xs ${
+                    className={`rounded-xl border px-4 py-3 text-xs space-y-1 ${
                       restChangeRequests[0].status === 'approved'
                         ? 'border-[#15803D]/25 bg-[#F0FDF4] text-[#166534]'
                         : 'border-[#D92B3A]/25 bg-[#FEF2F2] text-[#991B1B]'
                     }`}
                   >
-                    <strong>Last request ({restChangeRequests[0].requestNumber}) — {restChangeRequests[0].status.toUpperCase()}:</strong>{' '}
-                    {restChangeRequests[0].adminNote || 'Reviewed by Master Admin.'}
+                    <p className="font-bold">
+                      Last request ({restChangeRequests[0].requestNumber}) —{' '}
+                      {restChangeRequests[0].status === 'approved' ? 'APPROVED & UPDATED' : 'REJECTED'}
+                    </p>
+                    <p>
+                      <strong>{restChangeRequests[0].status === 'approved' ? 'Admin Message:' : 'Rejection Reason:'}</strong>{' '}
+                      {restChangeRequests[0].adminNote || 'Reviewed by Master Admin.'}
+                    </p>
+                    <a
+                      href={buildWhatsappUrl(
+                        storeConfig.supportWhatsapp || storeConfig.supportPhone,
+                        `Hello ${storeConfig.brandName} Support, regarding Bank/KYC request ${restChangeRequests[0].requestNumber} for ${partnerRestaurant.name}.`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 pt-1 font-bold text-[#15803D] underline"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" /> Chat on WhatsApp about this request
+                    </a>
                   </div>
                 )}
 
